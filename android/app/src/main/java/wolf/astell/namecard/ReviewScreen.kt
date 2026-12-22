@@ -203,7 +203,7 @@ class ReviewScreen(
             }
             warn.addView(Ui.tv(hostContext, "⚠", 13f, Ui.DANGER, bold = true))
             warn.addView(
-                Ui.tv(hostContext, "二维码链接与已有名片重复", 12f, Ui.DANGER, bold = true),
+                Ui.tv(hostContext, "二维码与已有名片重复", 12f, Ui.DANGER, bold = true),
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6f) },
             )
             warn.addView(Ui.tv(hostContext, "查看对比 ›", 11.5f, Ui.TEXT))
@@ -532,7 +532,7 @@ class ReviewScreen(
         }
         titleRow.addView(Ui.tv(hostContext, "⚠", 17f, Ui.DANGER, bold = true))
         titleRow.addView(
-            Ui.tv(hostContext, "二维码链接与已有名片重复", 17f, Ui.TEXT, bold = true),
+            Ui.tv(hostContext, "二维码与已有名片重复", 17f, Ui.TEXT, bold = true),
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8f) },
         )
         titleRow.addView(Ui.pill(hostContext, "命中 ${match.sharedLinkCount} 个链接", Ui.DANGER, Ui.DANGER_SOFT, 10f))
@@ -540,7 +540,7 @@ class ReviewScreen(
         card.addView(
             Ui.tv(
                 hostContext,
-                "当前名片识别到的二维码链接与已建档名片相同。如果这是同一联系人的不同版本名片，保存时可归入同一联系人。",
+                "当前名片识别到的二维码与已建档名片相同。\n如果这是同一联系人的不同版本名片，保存时可归入同一联系人。",
                 11.5f,
                 Ui.TEXT_SECONDARY,
             ),

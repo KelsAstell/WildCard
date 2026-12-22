@@ -28,13 +28,14 @@ class CardViewerOverlay(
         fun onViewerDelete()
         fun onViewerSave(bitmap: Bitmap, name: String)
         fun onViewerOpenLink(url: String)
-        fun onViewerUpdate(card: CardRecord)
         fun onViewerEdit(card: CardRecord)
         fun onViewerGetStatusTags(): List<String>
         fun onViewerAddStatusTag(tag: String)
         fun onViewerRemoveStatusTag(tag: String)
         fun onViewerGetContactName(contactId: String): String
         fun onViewerGetContactCards(contactId: String): List<CardRecord>
+        fun onViewerGetContactStatus(contactId: String): String
+        fun onViewerSetContactStatus(contactId: String, status: String)
         fun onViewerOpenCard(card: CardRecord)
     }
 
@@ -42,6 +43,7 @@ class CardViewerOverlay(
     private fun dp(v: Float): Int = (v * density).toInt()
 
     private var card: CardRecord = initialCard
+    private var contactStatus: String = CardStatus.UNEXPANDED
     private var frontBmp: Bitmap? = BitmapFactory.decodeFile(card.frontPath)
     private var backBmp: Bitmap? = card.backPath?.let { BitmapFactory.decodeFile(it) }
     private val panel = LinearLayout(hostContext)
@@ -69,11 +71,18 @@ class CardViewerOverlay(
         }
         scrollView = scroll
         addView(scroll, LayoutParams(panelW, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        contactStatus = callbacks.onViewerGetContactStatus(initialCard.contactId)
+            .ifBlank { CardStatus.UNEXPANDED }
         rebuild()
     }
 
     fun setCard(updated: CardRecord, reloadImages: Boolean = false) {
+        val contactChanged = updated.contactId != card.contactId
         card = updated
+        if (contactChanged) {
+            contactStatus = callbacks.onViewerGetContactStatus(updated.contactId)
+                .ifBlank { CardStatus.UNEXPANDED }
+        }
         if (reloadImages) {
             frontBmp = BitmapFactory.decodeFile(card.frontPath)
             backBmp = card.backPath?.let { BitmapFactory.decodeFile(it) }
@@ -135,7 +144,6 @@ class CardViewerOverlay(
             append("收录时间：${HomeScreen.formatFullTime(card.createdAt)}")
             append("\n最后编辑：${HomeScreen.formatFullTime(card.updatedAt)}")
             if (card.event.isNotBlank()) append("\n在 ${card.event} 上收到了该名片")
-            if (contactName.isNotBlank()) append("\n联系人：$contactName · ${contactCards.size} 个版本")
         }
         headCol.addView(
             Ui.tv(hostContext, metaText, 11.5f, Ui.TEXT_MUTED).apply { setLineSpacing(dp(3f).toFloat(), 1f) },
@@ -175,8 +183,8 @@ class CardViewerOverlay(
         }
         panel.addView(grid, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        // 扩列状态
-        val (statusFg, statusBg) = Ui.statusColors(card.status)
+        // 扩列状态（挂在联系人下）
+        val (statusFg, statusBg) = Ui.statusColors(contactStatus)
         val statusRow = LinearLayout(hostContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -188,7 +196,7 @@ class CardViewerOverlay(
         statusRow.addView(Ui.tv(hostContext, "扩列状态", 11.5f, Ui.TEXT_SECONDARY))
         statusRow.addView(View(hostContext), LinearLayout.LayoutParams(0, 1, 1f))
         statusRow.addView(
-            Ui.pill(hostContext, card.status, statusFg, statusBg, 10.5f),
+            Ui.pill(hostContext, contactStatus, statusFg, statusBg, 10.5f),
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8f) },
         )
         statusRow.addView(Ui.tv(hostContext, "更改 ›", 11.5f, Ui.TEXT_MUTED))
@@ -217,11 +225,10 @@ class CardViewerOverlay(
                 background = Ui.rounded(Ui.SURFACE_ALT, dp(12f).toFloat(), dp(1f).toFloat(), Ui.BORDER)
                 isClickable = true
                 setOnClickListener {
-                    // 点击联系信息即视为已扩列
-                    if (card.status != CardStatus.EXPANDED) {
-                        val updated = card.copy(status = CardStatus.EXPANDED)
-                        card = updated
-                        callbacks.onViewerUpdate(updated)
+                    // 点击联系信息即视为已扩列（状态记录在联系人上）
+                    if (contactStatus != CardStatus.EXPANDED) {
+                        contactStatus = CardStatus.EXPANDED
+                        callbacks.onViewerSetContactStatus(card.contactId, CardStatus.EXPANDED)
                         rebuild()
                     }
                     callbacks.onViewerOpenLink(link.url)
@@ -292,10 +299,9 @@ class CardViewerOverlay(
 
     private fun applyStatus(newStatus: String) {
         removeStatusDialog()
-        if (card.status == newStatus) return
-        val updated = card.copy(status = newStatus)
-        card = updated
-        callbacks.onViewerUpdate(updated)
+        if (contactStatus == newStatus) return
+        contactStatus = newStatus
+        callbacks.onViewerSetContactStatus(card.contactId, newStatus)
         rebuild()
     }
 
@@ -315,7 +321,7 @@ class CardViewerOverlay(
         }
         box.addView(Ui.tv(hostContext, "更改扩列状态", 17f, Ui.TEXT, bold = true))
         for (preset in CardStatus.PRESETS) {
-            val selected = card.status == preset
+            val selected = contactStatus == preset
             val row = LinearLayout(hostContext).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -342,8 +348,8 @@ class CardViewerOverlay(
         // 全局自定义标签（跨名片复用）
         val globalTags = callbacks.onViewerGetStatusTags()
         val displayTags = globalTags.toMutableList()
-        if (card.status !in CardStatus.PRESETS && card.status !in displayTags) {
-            displayTags.add(0, card.status)
+        if (contactStatus !in CardStatus.PRESETS && contactStatus !in displayTags) {
+            displayTags.add(0, contactStatus)
         }
         if (displayTags.isNotEmpty()) {
             box.addView(
@@ -354,7 +360,7 @@ class CardViewerOverlay(
                 },
             )
             for (tag in displayTags) {
-                val selected = card.status == tag
+                val selected = contactStatus == tag
                 val row = LinearLayout(hostContext).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL

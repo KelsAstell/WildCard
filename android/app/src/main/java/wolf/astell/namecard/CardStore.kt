@@ -16,6 +16,7 @@ class CardStore(context: Context) {
 
     fun list(): List<CardRecord> {
         val records = ArrayList<CardRecord>()
+        val legacyStatus = HashMap<String, String>()
         try {
             if (indexFile.exists()) {
                 val arr = JSONArray(indexFile.readText(Charsets.UTF_8))
@@ -35,16 +36,18 @@ class CardStore(context: Context) {
                             }
                         }
                         val created = o.getLong("createdAt")
+                        val id = o.getString("id")
+                        val legacy = o.optString("status", "").trim()
+                        if (legacy.isNotEmpty()) legacyStatus[id] = legacy
                         records.add(
                             CardRecord(
-                                id = o.getString("id"),
+                                id = id,
                                 createdAt = created,
                                 frontPath = front,
                                 backPath = back?.takeIf { File(it).exists() },
                                 name = o.optString("name", ""),
                                 links = links,
                                 updatedAt = o.optLong("updatedAt", created),
-                                status = o.optString("status", CardStatus.UNEXPANDED).takeIf { it.isNotBlank() } ?: CardStatus.UNEXPANDED,
                                 event = o.optString("event", ""),
                                 contactId = o.optString("contactId", ""),
                             ),
@@ -54,15 +57,19 @@ class CardStore(context: Context) {
             }
         } catch (_: Exception) {
         }
-        return migrateContacts(records).sortedByDescending { it.createdAt }
+        return migrateContacts(records, legacyStatus).sortedByDescending { it.createdAt }
     }
 
-    /** 兼容旧数据：没有联系人归属的旧名片，自动建立独立联系人并回写 contactId */
-    private fun migrateContacts(records: List<CardRecord>): List<CardRecord> {
-        if (records.all { it.contactId.isNotBlank() }) return records
+    /**
+     * 兼容旧数据：
+     * 1. 没有联系人归属的旧名片，自动建立独立联系人并回写 contactId；
+     * 2. 旧版状态存在名片上的，迁移到联系人下（优先保留非“未扩列”的最新状态）。
+     */
+    private fun migrateContacts(records: List<CardRecord>, legacyStatus: Map<String, String>): List<CardRecord> {
         val contacts = readContacts().toMutableList()
         val known = contacts.map { it.id }.toMutableSet()
         var cardsChanged = false
+        var contactsChanged = false
         val updated = records.map { card ->
             if (card.contactId.isNotBlank() && card.contactId in known) {
                 card
@@ -76,22 +83,46 @@ class CardStore(context: Context) {
                             name = card.name.ifBlank { "未命名联系人" },
                             createdAt = card.createdAt,
                             updatedAt = card.updatedAt,
+                            status = legacyStatus[card.id]?.takeIf { it.isNotBlank() } ?: CardStatus.UNEXPANDED,
                         ),
                     )
                     known.add(cid)
+                    contactsChanged = true
                 }
                 card.copy(contactId = cid)
             }
         }
-        if (cardsChanged) {
-            writeIndex(updated)
-            writeContacts(contacts)
+        // 联系人缺少状态时，从旧名片状态中迁移
+        val cardsByContact = updated.groupBy { it.contactId }
+        for (i in contacts.indices) {
+            val contact = contacts[i]
+            if (contact.status.isBlank()) {
+                val cards = cardsByContact[contact.id].orEmpty()
+                val migrated = deriveContactStatus(cards, legacyStatus)
+                contacts[i] = contact.copy(status = migrated)
+                contactsChanged = true
+            }
         }
+        if (cardsChanged) writeIndex(updated)
+        if (cardsChanged || contactsChanged) writeContacts(contacts)
         return updated
     }
 
+    private fun deriveContactStatus(cards: List<CardRecord>, legacyStatus: Map<String, String>): String {
+        if (cards.isEmpty()) return CardStatus.UNEXPANDED
+        val nonDefault = cards.filter { card ->
+            val s = legacyStatus[card.id]
+            !s.isNullOrBlank() && s != CardStatus.UNEXPANDED
+        }
+        val chosen = (nonDefault.maxByOrNull { it.updatedAt } ?: cards.maxByOrNull { it.updatedAt })
+            ?.let { legacyStatus[it.id] }
+        return chosen?.takeIf { it.isNotBlank() } ?: CardStatus.UNEXPANDED
+    }
+
     /** 读取全部联系人，最近更新的在前 */
-    fun contacts(): List<ContactRecord> = readContacts().sortedByDescending { it.updatedAt }
+    fun contacts(): List<ContactRecord> = readContacts()
+        .map { if (it.status.isBlank()) it.copy(status = CardStatus.UNEXPANDED) else it }
+        .sortedByDescending { it.updatedAt }
 
     private fun readContacts(): List<ContactRecord> {
         val out = ArrayList<ContactRecord>()
@@ -109,6 +140,7 @@ class CardStore(context: Context) {
                             name = o.optString("name", ""),
                             createdAt = created,
                             updatedAt = o.optLong("updatedAt", created),
+                            status = o.optString("status", "").trim(),
                         ),
                     )
                 }
@@ -127,6 +159,7 @@ class CardStore(context: Context) {
                     put("name", c.name)
                     put("createdAt", c.createdAt)
                     put("updatedAt", c.updatedAt)
+                    put("status", c.status.ifBlank { CardStatus.UNEXPANDED })
                 },
             )
         }
@@ -143,7 +176,6 @@ class CardStore(context: Context) {
             o.put("id", r.id)
             o.put("createdAt", r.createdAt)
             o.put("updatedAt", r.updatedAt)
-            o.put("status", r.status)
             if (r.event.isNotEmpty()) o.put("event", r.event)
             o.put("front", r.frontPath)
             if (r.backPath != null) o.put("back", r.backPath)
@@ -211,7 +243,6 @@ class CardStore(context: Context) {
             name = name,
             links = links,
             updatedAt = createdAt,
-            status = CardStatus.UNEXPANDED,
             event = "",
             contactId = targetContactId,
         )
@@ -265,6 +296,18 @@ class CardStore(context: Context) {
         )
         records[idx] = saved
         writeIndex(records)
+        return saved
+    }
+
+    /** 更新联系人的扩列状态，同一联系人的所有名片版本共享 */
+    fun updateContactStatus(contactId: String, status: String): ContactRecord? {
+        val contacts = readContacts().toMutableList()
+        val idx = contacts.indexOfFirst { it.id == contactId }
+        if (idx < 0) return null
+        val normalized = status.trim().ifBlank { CardStatus.UNEXPANDED }
+        val saved = contacts[idx].copy(status = normalized, updatedAt = System.currentTimeMillis())
+        contacts[idx] = saved
+        writeContacts(contacts)
         return saved
     }
 

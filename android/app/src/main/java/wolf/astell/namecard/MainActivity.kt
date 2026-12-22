@@ -414,6 +414,12 @@ class MainActivity : Activity() {
             override fun onAllCardsOpenSettings() {
                 showSettings()
             }
+
+            override fun onAllCardsGetContacts(): List<ContactRecord> = try {
+                store.contacts()
+            } catch (_: Exception) {
+                emptyList()
+            }
         })
         allCardsScreen = screen
         setScreen(screen)
@@ -1374,11 +1380,6 @@ class MainActivity : Activity() {
                 openExternalLink(url)
             }
 
-            override fun onViewerUpdate(card: CardRecord) {
-                viewerCard = card
-                updateStoredCard(card)
-            }
-
             override fun onViewerEdit(card: CardRecord) {
                 openCardEditor(card)
             }
@@ -1412,6 +1413,35 @@ class MainActivity : Activity() {
                 val current = viewerCard ?: card
                 if (contactId.isBlank()) return listOf(current)
                 return cards.filter { it.contactId == contactId }.ifEmpty { listOf(current) }
+            }
+
+            override fun onViewerGetContactStatus(contactId: String): String {
+                if (contactId.isBlank()) return ""
+                return try {
+                    store.contacts().firstOrNull { it.id == contactId }?.status.orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+            }
+
+            override fun onViewerSetContactStatus(contactId: String, status: String) {
+                if (contactId.isBlank()) return
+                worker.execute {
+                    try {
+                        val saved = store.updateContactStatus(contactId, status)
+                        if (saved == null) {
+                            mainHandler.post { notify("联系人不存在或已被删除", true) }
+                            return@execute
+                        }
+                        val list = store.list()
+                        mainHandler.post {
+                            refreshCardViews(list)
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "update contact status failed", e)
+                        mainHandler.post { notify("保存失败，请重试", true) }
+                    }
+                }
             }
 
             override fun onViewerOpenCard(card: CardRecord) {

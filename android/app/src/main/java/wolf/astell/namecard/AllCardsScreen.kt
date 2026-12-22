@@ -39,6 +39,7 @@ class AllCardsScreen(
         fun onAllCardsOpen(card: CardRecord)
         fun onAllCardsOpenHome()
         fun onAllCardsOpenSettings()
+        fun onAllCardsGetContacts(): List<ContactRecord>
     }
 
     private val density = resources.displayMetrics.density
@@ -46,6 +47,7 @@ class AllCardsScreen(
 
     private var allCards: List<CardRecord> = initialCards
     private var contactCounts: Map<String, Int> = initialCards.groupingBy { it.contactId }.eachCount()
+    private var contactStatusById: Map<String, String> = emptyMap()
     private lateinit var drawer: SideDrawer
     private var query: String = ""
     private lateinit var searchInput: EditText
@@ -75,9 +77,17 @@ class AllCardsScreen(
             onOpenSettings = { callbacks.onAllCardsOpenSettings() },
         )
         drawer.attach()
+        refreshContactStatus()
         renderFilters()
         renderList()
     }
+
+    private fun refreshContactStatus() {
+        contactStatusById = callbacks.onAllCardsGetContacts().associate { it.id to it.status }
+    }
+
+    private fun statusOf(card: CardRecord): String =
+        contactStatusById[card.contactId]?.takeIf { it.isNotBlank() } ?: CardStatus.UNEXPANDED
 
     fun dismissDrawer(): Boolean = drawer.dismiss()
 
@@ -89,6 +99,7 @@ class AllCardsScreen(
     fun setCards(newCards: List<CardRecord>) {
         allCards = newCards
         contactCounts = newCards.groupingBy { it.contactId }.eachCount()
+        refreshContactStatus()
         renderFilters()
         renderList()
     }
@@ -241,7 +252,10 @@ class AllCardsScreen(
 
     private fun statusOptions(): List<String> {
         val out = CardStatus.PRESETS.toMutableList()
-        for (card in allCards) if (card.status !in out) out.add(card.status)
+        for (card in allCards) {
+            val status = statusOf(card)
+            if (status !in out) out.add(status)
+        }
         for (tag in selectedStatuses) if (tag !in out) out.add(tag)
         return out
     }
@@ -486,7 +500,7 @@ class AllCardsScreen(
     private fun matchesQuery(card: CardRecord, q: String): Boolean {
         val fields = ArrayList<String>()
         fields.add(card.name)
-        fields.add(card.status)
+        fields.add(statusOf(card))
         fields.add(card.event)
         fields.add(HomeScreen.formatFullTime(card.createdAt))
         fields.add(HomeScreen.formatFullTime(card.updatedAt))
@@ -518,7 +532,7 @@ class AllCardsScreen(
         val q = query.trim()
         if (q.isNotEmpty() && !matchesQuery(card, q)) return false
         if (selectedEvents.isNotEmpty() && card.event.trim() !in selectedEvents) return false
-        if (selectedStatuses.isNotEmpty() && card.status !in selectedStatuses) return false
+        if (selectedStatuses.isNotEmpty() && statusOf(card) !in selectedStatuses) return false
         val start = dateStart
         if (start != null && card.createdAt < start) return false
         val end = dateEnd
@@ -585,9 +599,10 @@ class AllCardsScreen(
             },
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
-        val (fg, bg) = Ui.statusColors(card.status)
+        val cardStatus = statusOf(card)
+        val (fg, bg) = Ui.statusColors(cardStatus)
         line1.addView(
-            Ui.pill(hostContext, card.status, fg, bg, 10f),
+            Ui.pill(hostContext, cardStatus, fg, bg, 10f),
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8f) },
         )
         col.addView(line1, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))

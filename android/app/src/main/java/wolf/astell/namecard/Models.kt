@@ -46,6 +46,8 @@ data class ContactRecord(
     val name: String,
     val createdAt: Long,
     val updatedAt: Long = createdAt,
+    /** 是否已扩列等状态挂在联系人下，同一联系人的所有名片版本共享 */
+    val status: String = CardStatus.UNEXPANDED,
 )
 
 /** 名片档案记录（图片存于应用私有目录） */
@@ -57,7 +59,6 @@ data class CardRecord(
     val name: String = "",
     val links: List<QrLink> = emptyList(),
     val updatedAt: Long = createdAt,
-    val status: String = CardStatus.UNEXPANDED,
     /** 收到名片的展会（自定义字段） */
     val event: String = "",
     /** 所属联系人 ID，多个版本的卡片可指向同一联系人 */
