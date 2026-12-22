@@ -1,0 +1,19 @@
+# Gradle / Android
+.gradle/
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+
+# IDE
+.idea/
+*.iml
+
+# Logs / temp
+*.log
+debug.log
+
+# OS
+.DS_Store
+Thumbs.db
