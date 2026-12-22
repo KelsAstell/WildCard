@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WildCard WebUI 接口文档</title>
+<link rel="icon" type="image/png" href="/logo.png">
+<style>
+  :root { --bg:#f0f2f5; --surface:#fff; --alt:#eef1f5; --text:#111827; --secondary:#4b5563; --muted:#8b95a5; --accent:#265ca7; --border:#d7dce3; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; font-size:14px; line-height:1.65; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 26px 18px 60px; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:18px; }
+  h1 { margin:0; font-size:24px; display:flex; align-items:center; gap:10px; }
+  .doc-logo { width:36px; height:36px; display:block; flex:none; }
+  h2 { margin:26px 0 10px; font-size:18px; padding-bottom:6px; border-bottom:1px solid var(--border); }
+  h3 { margin:20px 0 6px; font-size:15.5px; }
+  a { color:var(--accent); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  .card { background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:16px 18px; margin-bottom:14px; box-shadow:0 6px 18px rgba(15,23,42,.05); }
+  code { background:var(--alt); padding:1px 5px; border-radius:5px; font-family:Consolas,"SFMono-Regular",Menlo,monospace; font-size:12.5px; }
+  pre { background:#111827; color:#e5e7eb; padding:12px 14px; border-radius:10px; overflow-x:auto; font-size:12.5px; line-height:1.55; }
+  pre code { background:transparent; padding:0; color:inherit; }
+  table { width:100%; border-collapse:collapse; margin:8px 0 4px; font-size:13px; }
+  th, td { border:1px solid var(--border); padding:7px 9px; text-align:left; vertical-align:top; }
+  th { background:var(--alt); }
+  .method { display:inline-block; min-width:54px; text-align:center; padding:2px 7px; border-radius:999px; font-size:11.5px; font-weight:700; margin-right:6px; color:#fff; }
+  .get { background:#2563eb; } .post { background:#16a34a; } .put { background:#d97706; } .delete { background:#dc2626; }
+  .endpoint { font-family:Consolas,Menlo,monospace; font-size:13px; }
+  .muted { color:var(--muted); }
+  .notice { background:#fff7ed; border:1px solid #fdba74; border-radius:12px; padding:12px 14px; }
+  ul { margin:6px 0; padding-left:22px; }
+  .topbar-link { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:7px 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1><img class="doc-logo" src="/logo.png" alt="">WildCard WebUI 接口文档</h1>
+    <a class="topbar-link" href="/">← 返回 WebUI</a>
+  </header>
+
+  <div class="card">
+    <h2 style="margin-top:0">概述</h2>
+    <ul>
+      <li>WebUI 运行在手机端，用于局域网内的电脑浏览器访问、编辑名片信息和联系人信息，也支持新建名片、新建联系人与维护时间线节点。</li>
+      <li>所有接口以当前访问地址为根路径，例如 <code>http://192.168.1.10:8765</code>。接口路径前缀均为 <code>/api/</code>。</li>
+      <li>图片上传<strong>仅接受图片数据</strong>（base64 或 data URL），不提供拍照能力；服务端会用图片解码校验，非图片数据会返回 400。</li>
+      <li>日期字段均为 Unix 毫秒时间戳（Long）。WebUI 页面里的日期选择会按本地时间当天 12:00 转换为毫秒时间戳。</li>
+      <li>请求/响应体均为 UTF-8 JSON；错误统一返回 <code>{"error":"错误说明"}</code>。</li>
+    </ul>
+    <h3>鉴权</h3>
+    <p>除静态资源（<code>/</code>、<code>/style.css</code>、<code>/app.js</code>、<code>/logo.png</code>、<code>/docs</code>）外，所有 <code>/api/*</code> 接口都需要手机端配置的访问密码，任选一种方式携带：</p>
+    <ul>
+      <li><code>Authorization: Bearer &lt;访问密码&gt;</code></li>
+      <li><code>X-Access-Password: &lt;访问密码&gt;</code></li>
+    </ul>
+    <p>未提供或密码错误返回 <code>401 Unauthorized</code>。</p>
+    <pre><code>curl -H "Authorization: Bearer your_password" http://192.168.1.10:8765/api/contacts</code></pre>
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0">接口一览</h2>
+    <table>
+      <tr><th>方法</th><th>路径</th><th>说明</th></tr>
+      <tr><td><span class="method get">GET</span></td><td class="endpoint">/api/contacts</td><td>获取联系人列表（含名片数量、去重后的联系方式）</td></tr>
+      <tr><td><span class="method get">GET</span></td><td class="endpoint">/api/contacts/{id}</td><td>获取联系人详情（名片版本、联系方式、时间线、纪念节点）</td></tr>
+      <tr><td><span class="method post">POST</span></td><td class="endpoint">/api/contacts</td><td>新建联系人</td></tr>
+      <tr><td><span class="method put">PUT</span></td><td class="endpoint">/api/contacts/{id}</td><td>编辑联系人（名称、状态、扩列成为好友日期）</td></tr>
+      <tr><td><span class="method post">POST</span></td><td class="endpoint">/api/contacts/{id}/milestones</td><td>添加时间线节点（自定义纪念日 / 纪念图片）</td></tr>
+      <tr><td><span class="method put">PUT</span></td><td class="endpoint">/api/contacts/{id}/milestones/{mid}</td><td>编辑纪念日/纪念图片节点的名称与日期</td></tr>
+      <tr><td><span class="method delete">DELETE</span></td><td class="endpoint">/api/contacts/{id}/milestones/{mid}</td><td>删除时间线节点（同时删除纪念图片文件）</td></tr>
+      <tr><td><span class="method get">GET</span></td><td class="endpoint">/api/contacts/{id}/milestones/{mid}/image</td><td>获取纪念图片（JPEG）</td></tr>
+      <tr><td><span class="method get">GET</span></td><td class="endpoint">/api/cards</td><td>获取名片列表</td></tr>
+      <tr><td><span class="method get">GET</span></td><td class="endpoint">/api/cards/{id}</td><td>获取单张名片</td></tr>
+      <tr><td><span class="method post">POST</span></td><td class="endpoint">/api/cards</td><td>新建名片（需上传正面图片，背面可选）</td></tr>
+      <tr><td><span class="method put">PUT</span></td><td class="endpoint">/api/cards/{id}</td><td>编辑名片信息，可选替换正/背面图片</td></tr>
+      <tr><td><span class="method get">GET</span></td><td class="endpoint">/api/cards/{id}/front</td><td>获取名片正面图片（JPEG）</td></tr>
+      <tr><td><span class="method get">GET</span></td><td class="endpoint">/api/cards/{id}/back</td><td>获取名片背面图片（JPEG）</td></tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0">数据模型</h2>
+    <h3>Contact（联系人）</h3>
+    <pre><code>{
+  "id": "uuid",
+  "name": "奶油小方",
+  "status": "已扩列",              // 未扩列 / 已扩列 / 已失效 / 自定义状态
+  "createdAt": 1746064800000,
+  "updatedAt": 1746417600000,
+  "expandedAt": 1746417600000,   // 扩列成为好友日期，未设置为 null
+  "cardCount": 3,
+  "milestoneCount": 1,
+  "links": [{ "category": "QQ", "url": "https://qm.qq.com/..." }]  // 该联系人全部名片合并去重后
+}</code></pre>
+    <p>联系人详情还会额外返回 <code>cards</code>（名片版本数组）、<code>milestones</code>（纪念节点数组）和 <code>timeline</code>（按时间排序的时间线节点数组）。</p>
+    <h3>Card（名片）</h3>
+    <pre><code>{
+  "id": "uuid",
+  "name": "奶油小方",
+  "event": "CP30",
+  "createdAt": 1759462200000,
+  "updatedAt": 1759462200000,
+  "contactId": "uuid",
+  "contactName": "奶油小方",
+  "links": [{ "category": "QQ", "url": "https://qm.qq.com/..." }],
+  "frontUrl": "/api/cards/{id}/front?v=1759462200000",  // 需要带鉴权头获取
+  "backUrl": "/api/cards/{id}/back?v=1759462200000"     // 没有背面时为 null
+}</code></pre>
+    <h3>Milestone（时间线节点）</h3>
+    <pre><code>{
+  "id": "uuid",
+  "title": "相识纪念日",
+  "date": 1746417600000,
+  "kind": "anniversary",          // anniversary 自定义纪念日；photo 纪念图片
+  "imageUrl": "/api/contacts/{id}/milestones/{mid}/image"  // 仅纪念图片节点有
+}</code></pre>
+    <h3>TimelineNode（时间线）</h3>
+    <pre><code>{
+  "key": "card:uuid",
+  "type": "card",                 // card / friend / anniversary / photo
+  "date": 1759462200000,
+  "title": "收到第 2 版名片",
+  "subtitle": "在 CP30 收到 · 含 3 条联系信息",
+  "cardId": "uuid",               // card 类型时有
+  "milestoneId": "uuid"           // 纪念节点类型时有
+}</code></pre>
+    <h3>图片上传格式</h3>
+    <p>字段名：<code>frontImageBase64</code>、<code>backImageBase64</code>、<code>imageBase64</code>。值可以是纯 base64 或 <code>data:image/jpeg;base64,...</code> 形式的 data URL。单张图片解码后会限制最大边到 2400px 再保存为 JPEG。</p>
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0">联系人接口</h2>
+
+    <h3><span class="method get">GET</span><span class="endpoint">/api/contacts</span></h3>
+    <p>返回联系人数组，按最近更新排序。每项包含 <code>id/name/status/createdAt/updatedAt/expandedAt/cardCount/milestoneCount/links</code>。</p>
+
+    <h3><span class="method get">GET</span><span class="endpoint">/api/contacts/{id}</span></h3>
+    <p>返回联系人详情：基础字段 + <code>cards</code> + <code>links</code>（去重后）+ <code>milestones</code> + <code>timeline</code>。</p>
+    <pre><code>curl -H "Authorization: Bearer your_password" \
+  http://192.168.1.10:8765/api/contacts/contact-id</code></pre>
+
+    <h3><span class="method post">POST</span><span class="endpoint">/api/contacts</span></h3>
+    <p>新建联系人，返回 <code>201</code> 与联系人详情。</p>
+    <table>
+      <tr><th>字段</th><th>类型</th><th>必填</th><th>说明</th></tr>
+      <tr><td>name</td><td>string</td><td>是</td><td>联系人名称</td></tr>
+      <tr><td>status</td><td>string</td><td>否</td><td>扩列状态，默认“未扩列”；设为“已扩列”且未提供 expandedAt 时自动记录当前时间</td></tr>
+      <tr><td>expandedAt</td><td>number | null</td><td>否</td><td>扩列成为好友日期的毫秒时间戳</td></tr>
+    </table>
+    <pre><code>curl -X POST -H "Authorization: Bearer your_password" -H "Content-Type: application/json" \
+  -d '{"name":"新朋友","status":"未扩列"}' \
+  http://192.168.1.10:8765/api/contacts</code></pre>
+
+    <h3><span class="method put">PUT</span><span class="endpoint">/api/contacts/{id}</span></h3>
+    <p>编辑联系人，仅更新请求体中出现的字段，返回 <code>200</code> 与联系人详情。<code>expandedAt</code> 传 <code>null</code> 或空字符串可清空。</p>
+    <pre><code>curl -X PUT -H "Authorization: Bearer your_password" -H "Content-Type: application/json" \
+  -d '{"name":"奶油小方","status":"已扩列","expandedAt":1746417600000}' \
+  http://192.168.1.10:8765/api/contacts/contact-id</code></pre>
+
+    <h3><span class="method post">POST</span><span class="endpoint">/api/contacts/{id}/milestones</span></h3>
+    <p>为联系人添加自定义纪念日或纪念图片节点，返回 <code>201</code> 与更新后的联系人详情。</p>
+    <table>
+      <tr><th>字段</th><th>类型</th><th>必填</th><th>说明</th></tr>
+      <tr><td>title</td><td>string</td><td>否</td><td>节点名称，默认“纪念日”或“纪念图片”</td></tr>
+      <tr><td>date</td><td>number</td><td>是</td><td>节点日期毫秒时间戳</td></tr>
+      <tr><td>kind</td><td>string</td><td>否</td><td><code>anniversary</code>（默认）或 <code>photo</code></td></tr>
+      <tr><td>imageBase64</td><td>string</td><td>kind=photo 时必填</td><td>图片 base64 或 data URL</td></tr>
+    </table>
+    <pre><code>curl -X POST -H "Authorization: Bearer your_password" -H "Content-Type: application/json" \
+  -d '{"title":"相识纪念日","date":1746417600000,"kind":"anniversary"}' \
+  http://192.168.1.10:8765/api/contacts/contact-id/milestones</code></pre>
+
+    <h3><span class="method put">PUT</span><span class="endpoint">/api/contacts/{id}/milestones/{mid}</span></h3>
+    <p>编辑节点名称和/或日期，返回 <code>200</code> 与联系人详情。</p>
+    <pre><code>curl -X PUT -H "Authorization: Bearer your_password" -H "Content-Type: application/json" \
+  -d '{"title":"相识纪念日","date":1746504000000}' \
+  http://192.168.1.10:8765/api/contacts/contact-id/milestones/mid</code></pre>
+
+    <h3><span class="method delete">DELETE</span><span class="endpoint">/api/contacts/{id}/milestones/{mid}</span></h3>
+    <p>删除节点及对应纪念图片，返回 <code>200</code> 与联系人详情。</p>
+
+    <h3><span class="method get">GET</span><span class="endpoint">/api/contacts/{id}/milestones/{mid}/image</span></h3>
+    <p>返回纪念图片的 JPEG 二进制内容（需要鉴权头）。</p>
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0">名片接口</h2>
+
+    <h3><span class="method get">GET</span><span class="endpoint">/api/cards</span></h3>
+    <p>返回名片数组（按创建时间倒序），每项结构见 Card 数据模型。</p>
+
+    <h3><span class="method get">GET</span><span class="endpoint">/api/cards/{id}</span></h3>
+    <p>返回单张名片，不存在返回 404。</p>
+
+    <h3><span class="method post">POST</span><span class="endpoint">/api/cards</span></h3>
+    <p>新建名片，返回 <code>201</code> 与名片对象。</p>
+    <table>
+      <tr><th>字段</th><th>类型</th><th>必填</th><th>说明</th></tr>
+      <tr><td>name</td><td>string</td><td>是</td><td>名片昵称</td></tr>
+      <tr><td>event</td><td>string</td><td>否</td><td>收到名片的展会/活动</td></tr>
+      <tr><td>createdAt</td><td>number</td><td>否</td><td>收录日期毫秒时间戳，默认当前时间</td></tr>
+      <tr><td>contactId</td><td>string</td><td>否</td><td>归属的已有联系人 ID；留空且不传 contactName 时会新建同名联系人；传了但不存在的联系人会返回 404</td></tr>
+      <tr><td>contactName</td><td>string</td><td>否</td><td>未指定 contactId 时，新建联系人的名称；留空则使用名片昵称</td></tr>
+      <tr><td>links</td><td>array</td><td>否</td><td><code>[{"category":"QQ","url":"https://..."}]</code></td></tr>
+      <tr><td>frontImageBase64</td><td>string</td><td>是</td><td>正面图片 base64 / data URL（仅图片）</td></tr>
+      <tr><td>backImageBase64</td><td>string</td><td>否</td><td>背面图片 base64 / data URL</td></tr>
+    </table>
+    <pre><code>curl -X POST -H "Authorization: Bearer your_password" -H "Content-Type: application/json" \
+  -d '{
+    "name": "奶油小方",
+    "event": "CP31",
+    "createdAt": 1746064800000,
+    "contactId": "",
+    "contactName": "奶油小方",
+    "links": [{"category":"QQ","url":"https://qm.qq.com/q/xxxx"}],
+    "frontImageBase64": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ..."
+  }' http://192.168.1.10:8765/api/cards</code></pre>
+
+    <h3><span class="method put">PUT</span><span class="endpoint">/api/cards/{id}</span></h3>
+    <p>编辑名片，仅更新请求体中出现的字段，返回 <code>200</code> 与名片对象。所有字段均可选：</p>
+    <table>
+      <tr><th>字段</th><th>类型</th><th>说明</th></tr>
+      <tr><td>name / event / links</td><td>string / string / array</td><td>覆盖对应的名片信息</td></tr>
+      <tr><td>contactId</td><td>string</td><td>归属联系人 ID；传空字符串表示新建联系人（名称取 contactName 或名片昵称）</td></tr>
+      <tr><td>contactName</td><td>string</td><td>同时修改所属联系人名称（非空时生效）</td></tr>
+      <tr><td>createdAt</td><td>number</td><td>修改收录日期（毫秒时间戳）</td></tr>
+      <tr><td>frontImageBase64</td><td>string</td><td>替换正面图片</td></tr>
+      <tr><td>backImageBase64</td><td>string</td><td>替换背面图片</td></tr>
+    </table>
+    <pre><code>curl -X PUT -H "Authorization: Bearer your_password" -H "Content-Type: application/json" \
+  -d '{"name":"新昵称","event":"CP32","links":[{"category":"微信","url":"https://u.wechat.com/xxxx"}]}' \
+  http://192.168.1.10:8765/api/cards/card-id</code></pre>
+
+    <h3><span class="method get">GET</span><span class="endpoint">/api/cards/{id}/front</span> / <span class="method get">GET</span><span class="endpoint">/api/cards/{id}/back</span></h3>
+    <p>返回名片正面/背面 JPEG 图片。没有背面图片时返回 404。浏览器 <code>&lt;img&gt;</code> 无法携带请求头，前端页面通过 <code>fetch</code> 携带 <code>Authorization</code> 头后转成 Blob URL 显示。</p>
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0">错误码</h2>
+    <table>
+      <tr><th>HTTP 状态</th><th>说明</th></tr>
+      <tr><td>200 / 201</td><td>成功 / 创建成功</td></tr>
+      <tr><td>400</td><td>请求参数错误（JSON 格式错误、缺少必填字段、非图片数据、图片解码失败等）</td></tr>
+      <tr><td>401</td><td>未授权：访问密码错误或未提供</td></tr>
+      <tr><td>404</td><td>联系人、名片、节点或图片不存在</td></tr>
+      <tr><td>405</td><td>请求方法不支持</td></tr>
+      <tr><td>413</td><td>请求体过大（超过 30MB）</td></tr>
+      <tr><td>500 / 503</td><td>服务器内部错误 / WebUI 服务未运行</td></tr>
+    </table>
+    <div class="notice">
+      <strong>安全提示：</strong>WebUI 仅在手机应用进程运行期间可用。如将监听范围设为 <code>0.0.0.0</code>，会增加被攻击及数据泄露的可能性，建议先使用「导入/导出」备份所有数据，并设置足够复杂的访问密码。
+    </div>
+  </div>
+</div>
+</body>
+</html>

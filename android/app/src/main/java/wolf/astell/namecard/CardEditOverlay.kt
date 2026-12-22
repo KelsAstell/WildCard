@@ -112,7 +112,13 @@ class CardEditOverlay(
         val panel = LinearLayout(hostContext).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20f), dp(18f), dp(20f), dp(16f))
-            background = Ui.rounded(Ui.SURFACE, dp(20f).toFloat(), dp(1f).toFloat(), Ui.BORDER)
+            background = DoodleBackgroundDrawable(
+                hostContext,
+                baseColor = Ui.SURFACE,
+                cornerRadiusPx = dp(20f).toFloat(),
+                borderWidthPx = dp(1f).toFloat(),
+                borderColor = Ui.BORDER,
+            )
             clipToOutline = true
             isClickable = true
         }

@@ -5,6 +5,7 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -19,8 +20,10 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.text.InputFilter
 import android.text.InputType
 import android.util.Log
@@ -50,17 +53,26 @@ class MainActivity : Activity() {
         private const val REQ_PICK_IMAGE = 102
         private const val REQ_CREATE_DOC = 103
         private const val REQ_REPLACE_IMAGE = 104
+        private const val REQ_CONTACT_PHOTO = 105
+        private const val REQ_EXPORT_BACKUP = 106
+        private const val REQ_IMPORT_BACKUP = 107
         private const val QQ_PACKAGE = "com.tencent.mobileqq"
         private const val BILIBILI_PACKAGE = "tv.danmaku.bili"
         private const val COUNTDOWN_SHORT_URL = "https://bot.q.qq.com/s/uck4L17Uli"
         private const val COUNTDOWN_SCHEME = "mqqapi://trooprobot/show_card?uin=3889014775&robot_appid=102097712&biz_type=0&external_share=1"
     }
 
-    private enum class Stage { HOME, SCANNER, REVIEW, PROMPT, SETTINGS, ALL_CARDS }
+    private enum class Stage { HOME, SCANNER, REVIEW, PROMPT, SETTINGS, ALL_CARDS, CONTACTS, TRANSFER, WEBUI }
+
+    private data class PendingContactPhoto(val contactId: String, val title: String, val date: Long)
 
     private lateinit var root: FrameLayout
     private lateinit var store: CardStore
     private lateinit var settingsStore: SettingsStore
+    private lateinit var webUiConfigStore: WebUiConfigStore
+    private lateinit var webUiServer: WebUiServer
+    private var webUiConfig = WebUiConfig()
+    private var webUiStatus = WebUiStatus(running = false)
     private var settings = AppSettings()
     private var customStatusTags: List<String> = emptyList()
     private var customEventTags: List<String> = emptyList()
@@ -74,6 +86,12 @@ class MainActivity : Activity() {
     private var promptScreen: PromptScreen? = null
     private var settingsScreen: SettingsScreen? = null
     private var allCardsScreen: AllCardsScreen? = null
+    private var contactsScreen: ContactsScreen? = null
+    private var transferScreen: TransferScreen? = null
+    private var webUiScreen: WebUiScreen? = null
+    private var contactOverlay: ContactDetailOverlay? = null
+    private var contactOverlayId: String? = null
+    private var pendingContactPhoto: PendingContactPhoto? = null
     private var viewerOverlay: CardViewerOverlay? = null
     private var viewerCard: CardRecord? = null
     private var editOverlay: CardEditOverlay? = null
@@ -124,6 +142,9 @@ class MainActivity : Activity() {
             Log.e(TAG, "OpenCV initLocal failed")
         }
         store = CardStore(this)
+        webUiConfigStore = WebUiConfigStore(this)
+        webUiConfig = webUiConfigStore.load()
+        webUiServer = WebUiServer(applicationContext, store) { handleWebUiDataChanged() }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         root = FrameLayout(this).apply { setBackgroundColor(Ui.BG) }
@@ -155,6 +176,17 @@ class MainActivity : Activity() {
 
         loadCards()
         showHome()
+        if (webUiConfig.enabled) {
+            val cfg = webUiConfig
+            worker.execute {
+                val lanIp = WebUiNetwork.findLanAddress()
+                val st = webUiServer.start(cfg, lanIp)
+                mainHandler.post {
+                    webUiStatus = st
+                    if (stage == Stage.WEBUI) webUiScreen?.setState(webUiConfig, st, lanIp)
+                }
+            }
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -201,6 +233,7 @@ class MainActivity : Activity() {
             Stage.REVIEW -> reviewScreen?.onOrientationChanged()
             Stage.PROMPT -> frontResult?.let { promptScreen?.setData(it, saving) }
             Stage.SETTINGS -> settingsScreen?.onOrientationChanged()
+            Stage.WEBUI -> webUiScreen?.onOrientationChanged()
             else -> Unit
         }
         updateNicknameDialogWidth()
@@ -211,6 +244,7 @@ class MainActivity : Activity() {
         hideToast()
         dismissNicknameDialog()
         val reopenCard = if (viewerOverlay != null) viewerCard else null
+        val reopenContactId = contactOverlayId
         when (stage) {
             Stage.HOME -> showHome()
             Stage.SCANNER -> showScanner()
@@ -230,7 +264,20 @@ class MainActivity : Activity() {
                 allCardsScreen = null
                 showAllCards()
             }
+            Stage.CONTACTS -> {
+                contactsScreen = null
+                showContacts()
+            }
+            Stage.TRANSFER -> {
+                transferScreen = null
+                showTransfer()
+            }
+            Stage.WEBUI -> {
+                webUiScreen = null
+                showWebUi()
+            }
         }
+        if (reopenContactId != null) openContactById(reopenContactId)
         if (reopenCard != null) openViewer(reopenCard)
     }
 
@@ -325,6 +372,9 @@ class MainActivity : Activity() {
         promptScreen = null
         settingsScreen = null
         allCardsScreen = null
+        contactsScreen = null
+        transferScreen = null
+        webUiScreen = null
         enhanceToken++
         pendingSaveContactId = null
         clearLinkMatch()
@@ -333,6 +383,7 @@ class MainActivity : Activity() {
     private fun showHome() {
         clearScanState()
         closeViewer()
+        closeContactOverlay()
         stage = Stage.HOME
         val screen = HomeScreen(this, object : HomeScreen.Callbacks {
             override fun onHomeStartScan(originX: Float, originY: Float) {
@@ -353,6 +404,18 @@ class MainActivity : Activity() {
                 showAllCards()
             }
 
+            override fun onHomeOpenContacts() {
+                showContacts()
+            }
+
+            override fun onHomeOpenTransfer() {
+                showTransfer()
+            }
+
+            override fun onHomeOpenWebUi() {
+                showWebUi()
+            }
+
             override fun onHomeOpenCard(card: CardRecord) {
                 openViewer(card)
             }
@@ -370,6 +433,7 @@ class MainActivity : Activity() {
     private fun showSettings() {
         clearScanState()
         closeViewer()
+        closeContactOverlay()
         stage = Stage.SETTINGS
         val screen = SettingsScreen(this, settings, object : SettingsScreen.Callbacks {
             override fun onSettingsUpdate(newSettings: AppSettings) {
@@ -392,6 +456,18 @@ class MainActivity : Activity() {
             override fun onSettingsOpenAllCards() {
                 showAllCards()
             }
+
+            override fun onSettingsOpenContacts() {
+                showContacts()
+            }
+
+            override fun onSettingsOpenTransfer() {
+                showTransfer()
+            }
+
+            override fun onSettingsOpenWebUi() {
+                showWebUi()
+            }
         })
         settingsScreen = screen
         setScreen(screen)
@@ -401,6 +477,7 @@ class MainActivity : Activity() {
     private fun showAllCards() {
         clearScanState()
         closeViewer()
+        closeContactOverlay()
         stage = Stage.ALL_CARDS
         val screen = AllCardsScreen(this, cards.toList(), object : AllCardsScreen.Callbacks {
             override fun onAllCardsOpen(card: CardRecord) {
@@ -409,6 +486,18 @@ class MainActivity : Activity() {
 
             override fun onAllCardsOpenHome() {
                 showHome()
+            }
+
+            override fun onAllCardsOpenContacts() {
+                showContacts()
+            }
+
+            override fun onAllCardsOpenTransfer() {
+                showTransfer()
+            }
+
+            override fun onAllCardsOpenWebUi() {
+                showWebUi()
             }
 
             override fun onAllCardsOpenSettings() {
@@ -438,6 +527,445 @@ class MainActivity : Activity() {
                     allCardsScreen?.setCards(list)
                 }
             }
+        }
+    }
+
+    private fun loadContactsNow(): List<ContactRecord> = try {
+        store.contacts()
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    private fun showContacts() {
+        clearScanState()
+        closeViewer()
+        closeContactOverlay()
+        stage = Stage.CONTACTS
+        val screen = ContactsScreen(this, cards.toList(), loadContactsNow(), object : ContactsScreen.Callbacks {
+            override fun onContactsOpenHome() {
+                showHome()
+            }
+
+            override fun onContactsOpenAllCards() {
+                showAllCards()
+            }
+
+            override fun onContactsOpenSettings() {
+                showSettings()
+            }
+
+            override fun onContactsOpenTransfer() {
+                showTransfer()
+            }
+
+            override fun onContactsOpenWebUi() {
+                showWebUi()
+            }
+
+            override fun onContactsOpenContact(contact: ContactRecord) {
+                openContactById(contact.id)
+            }
+        })
+        contactsScreen = screen
+        setScreen(screen)
+        applyImmersive()
+        worker.execute {
+            val list = try {
+                store.list()
+            } catch (_: Exception) {
+                emptyList()
+            }
+            linkIndex.rebuild(list)
+            mainHandler.post {
+                if (stage == Stage.CONTACTS) {
+                    cards.clear()
+                    cards.addAll(list)
+                    contactsScreen?.setData(list, loadContactsNow())
+                }
+            }
+        }
+    }
+
+    private fun showTransfer() {
+        clearScanState()
+        closeViewer()
+        closeContactOverlay()
+        stage = Stage.TRANSFER
+        val screen = TransferScreen(this, loadContactsNow().size, cards.size, object : TransferScreen.Callbacks {
+            override fun onTransferOpenHome() {
+                showHome()
+            }
+
+            override fun onTransferOpenAllCards() {
+                showAllCards()
+            }
+
+            override fun onTransferOpenContacts() {
+                showContacts()
+            }
+
+            override fun onTransferOpenWebUi() {
+                showWebUi()
+            }
+
+            override fun onTransferOpenSettings() {
+                showSettings()
+            }
+
+            override fun onTransferExport() {
+                launchExportBackup()
+            }
+
+            override fun onTransferImport() {
+                launchImportBackup()
+            }
+        })
+        transferScreen = screen
+        setScreen(screen)
+        applyImmersive()
+    }
+
+    private fun launchExportBackup() {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = ContactBackup.MIME_TYPE
+            putExtra(Intent.EXTRA_TITLE, ContactBackup.suggestedFileName())
+        }
+        try {
+            startActivityForResult(intent, REQ_EXPORT_BACKUP)
+        } catch (e: Exception) {
+            notify("无法打开文件选择器", true)
+        }
+    }
+
+    private fun launchImportBackup() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = ContactBackup.MIME_TYPE
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(ContactBackup.MIME_TYPE, "application/x-zip-compressed"))
+        }
+        try {
+            startActivityForResult(intent, REQ_IMPORT_BACKUP)
+        } catch (e: Exception) {
+            notify("无法打开文件选择器", true)
+        }
+    }
+
+    private fun showWebUi() {
+        clearScanState()
+        closeViewer()
+        closeContactOverlay()
+        stage = Stage.WEBUI
+        val lanIp = WebUiNetwork.findLanAddress()
+        val serverStatus = webUiServer.status()
+        val st = if (serverStatus.port == 0) serverStatus.copy(port = webUiConfig.port) else serverStatus
+        webUiStatus = st
+        val screen = WebUiScreen(this, webUiConfig, st, lanIp, object : WebUiScreen.Callbacks {
+            override fun onWebUiOpenHome() {
+                showHome()
+            }
+
+            override fun onWebUiOpenAllCards() {
+                showAllCards()
+            }
+
+            override fun onWebUiOpenContacts() {
+                showContacts()
+            }
+
+            override fun onWebUiOpenTransfer() {
+                showTransfer()
+            }
+
+            override fun onWebUiOpenSettings() {
+                showSettings()
+            }
+
+            override fun onWebUiSave(config: WebUiConfig) {
+                saveWebUiConfig(config)
+            }
+        })
+        webUiScreen = screen
+        setScreen(screen)
+        applyImmersive()
+    }
+
+    private fun saveWebUiConfig(config: WebUiConfig) {
+        webUiConfigStore.save(config)
+        webUiConfig = config
+        worker.execute {
+            val lanIp = WebUiNetwork.findLanAddress()
+            val st = webUiServer.start(config, lanIp)
+            mainHandler.post {
+                webUiStatus = st
+                webUiScreen?.setState(config, st, lanIp)
+                when {
+                    config.enabled && st.running -> notify("WebUI 已开启：${st.accessUrl}")
+                    config.enabled && !st.running -> notify(st.error ?: "WebUI 启动失败", true)
+                    else -> notify("WebUI 已关闭")
+                }
+            }
+        }
+    }
+
+    /** WebUI 接口修改数据后，刷新应用内页面、搜索索引与已打开的联系人浮层 */
+    private fun handleWebUiDataChanged() {
+        mainHandler.post {
+            worker.execute {
+                val list = try {
+                    store.list()
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                linkIndex.rebuild(list)
+                mainHandler.post {
+                    refreshCardViews(list)
+                    refreshContactData()
+                }
+            }
+        }
+    }
+
+    private fun closeContactOverlay() {
+        contactOverlay?.let { root.removeView(it) }
+        contactOverlay = null
+        contactOverlayId = null
+    }
+
+    /** 联系人数据变化后刷新联系人列表与已打开的联系人详情浮层 */
+    private fun refreshContactData(contactId: String? = contactOverlayId) {
+        val contacts = loadContactsNow()
+        contactsScreen?.setData(cards.toList(), contacts)
+        val id = contactId ?: contactOverlayId ?: return
+        val overlay = contactOverlay ?: return
+        val updated = contacts.firstOrNull { it.id == id }
+        if (updated == null) {
+            closeContactOverlay()
+            return
+        }
+        overlay.setData(updated, cards.filter { it.contactId == id })
+    }
+
+    private fun openContactById(contactId: String) {
+        val fresh = loadContactsNow().firstOrNull { it.id == contactId }
+        if (fresh == null) {
+            notify("联系人不存在或已被删除", true)
+            return
+        }
+        closeContactOverlay()
+        contactOverlayId = contactId
+        val contactCards = cards.filter { it.contactId == contactId }
+        val overlay = ContactDetailOverlay(this, fresh, contactCards, object : ContactDetailOverlay.Callbacks {
+            override fun onContactClose() {
+                closeContactOverlay()
+            }
+
+            override fun onContactOpenLink(url: String) {
+                openExternalLink(url)
+            }
+
+            override fun onContactOpenCard(card: CardRecord) {
+                openViewer(card)
+            }
+
+            override fun onContactAddAnniversary(contactId: String, title: String, date: Long) {
+                worker.execute {
+                    try {
+                        val saved = store.addMilestone(contactId, title, date, ContactMilestone.KIND_ANNIVERSARY)
+                        mainHandler.post {
+                            if (saved == null) {
+                                notify("联系人不存在或已被删除", true)
+                            } else {
+                                refreshContactData(contactId)
+                                notify("已添加纪念日")
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "add anniversary failed", e)
+                        mainHandler.post { notify("保存失败，请重试", true) }
+                    }
+                }
+            }
+
+            override fun onContactAddPhoto(contactId: String, title: String, date: Long) {
+                pendingContactPhoto = PendingContactPhoto(contactId, title, date)
+                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "image/*"
+                }
+                try {
+                    startActivityForResult(Intent.createChooser(intent, "选择纪念图片"), REQ_CONTACT_PHOTO)
+                } catch (e: Exception) {
+                    pendingContactPhoto = null
+                    notify("无法打开相册", true)
+                }
+            }
+
+            override fun onContactEditNodeDate(contactId: String, node: TimelineNode, date: Long) {
+                worker.execute {
+                    try {
+                        when (node.type) {
+                            TimelineNodeType.CARD -> {
+                                val target = node.card ?: return@execute
+                                val saved = store.updateCardCreatedAt(target.id, date)
+                                if (saved == null) {
+                                    mainHandler.post { notify("名片不存在或已被删除", true) }
+                                    return@execute
+                                }
+                                linkIndex.put(saved)
+                                val list = store.list()
+                                mainHandler.post {
+                                    publishCardChange(saved, list, notifyText = "日期已更新")
+                                }
+                            }
+
+                            TimelineNodeType.FRIEND -> {
+                                val saved = store.updateContactExpandedAt(contactId, date)
+                                mainHandler.post {
+                                    if (saved == null) {
+                                        notify("联系人不存在或已被删除", true)
+                                    } else {
+                                        refreshContactData(contactId)
+                                        notify("日期已更新")
+                                    }
+                                }
+                            }
+
+                            TimelineNodeType.ANNIVERSARY, TimelineNodeType.PHOTO -> {
+                                val target = node.milestone ?: return@execute
+                                val saved = store.updateMilestoneDate(contactId, target.id, date)
+                                mainHandler.post {
+                                    if (saved == null) {
+                                        notify("节点不存在或已被删除", true)
+                                    } else {
+                                        refreshContactData(contactId)
+                                        notify("日期已更新")
+                                    }
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "update timeline date failed", e)
+                        mainHandler.post { notify("保存失败，请重试", true) }
+                    }
+                }
+            }
+
+            override fun onContactDeleteMilestone(contactId: String, milestoneId: String) {
+                worker.execute {
+                    try {
+                        val saved = store.deleteMilestone(contactId, milestoneId)
+                        mainHandler.post {
+                            if (saved == null) {
+                                notify("节点不存在或已删除", true)
+                            } else {
+                                refreshContactData(contactId)
+                                notify("已删除")
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "delete milestone failed", e)
+                        mainHandler.post { notify("删除失败，请重试", true) }
+                    }
+                }
+            }
+
+            override fun onContactShare(contactId: String) {
+                shareContactTimeline(contactId)
+            }
+        })
+        contactOverlay = overlay
+        root.addView(overlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        root.removeView(toastView)
+        root.addView(toastView)
+    }
+
+    /** 生成时间线长图并调起系统分享（Android 10+ 写入相册后分享 content:// URI） */
+    private fun shareContactTimeline(contactId: String) {
+        worker.execute {
+            try {
+                val contact = store.contacts().firstOrNull { it.id == contactId }
+                if (contact == null) {
+                    mainHandler.post { notify("联系人不存在或已被删除", true) }
+                    return@execute
+                }
+                val list = store.list()
+                val bmp = TimelineShareRenderer.render(this, contact, list)
+                val filename = TimelineShareRenderer.shareFileName(contact.name)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val uri = saveTimelineToMediaStore(bmp, filename)
+                    bmp.recycle()
+                    mainHandler.post {
+                        if (uri == null) {
+                            notify("保存时间线图片失败，请重试", true)
+                        } else {
+                            launchShareImage(uri)
+                        }
+                    }
+                } else {
+                    val legacyName = filename.removeSuffix(".png") + ".jpg"
+                    mainHandler.post {
+                        pendingDocBitmap = bmp
+                        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "image/jpeg"
+                            putExtra(Intent.EXTRA_TITLE, legacyName)
+                        }
+                        try {
+                            startActivityForResult(intent, REQ_CREATE_DOC)
+                        } catch (e: Exception) {
+                            pendingDocBitmap = null
+                            bmp.recycle()
+                            notify("无法保存时间线图片", true)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "share timeline failed", e)
+                mainHandler.post { notify("生成时间线图片失败，请重试", true) }
+            }
+        }
+    }
+
+    private fun saveTimelineToMediaStore(bitmap: Bitmap, filename: String): Uri? {
+        return try {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/WildCard")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = contentResolver
+            val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            val uri = resolver.insert(collection, values) ?: return null
+            val written = resolver.openOutputStream(uri)?.use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            } ?: false
+            if (!written) {
+                runCatching { resolver.delete(uri, null, null) }
+                return null
+            }
+            val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+            resolver.update(uri, done, null, null)
+            uri
+        } catch (e: Exception) {
+            Log.w(TAG, "save timeline to MediaStore failed", e)
+            null
+        }
+    }
+
+    private fun launchShareImage(uri: Uri) {
+        val share = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(share, "分享时间线图片")
+        try {
+            startActivity(chooser)
+            notify("时间线图片已生成，可保存或分享")
+        } catch (e: Exception) {
+            notify("无法打开分享面板", true)
         }
     }
 
@@ -1184,6 +1712,35 @@ class MainActivity : Activity() {
                     runCatching { bmp.recycle() }
                 }
             }
+        } else if (requestCode == REQ_CONTACT_PHOTO) {
+            val pending = pendingContactPhoto
+            pendingContactPhoto = null
+            if (resultCode != RESULT_OK) return
+            val uri = data?.data ?: return
+            if (pending == null) return
+            worker.execute {
+                val bmp = decodePickedImage(uri)
+                if (bmp == null) {
+                    mainHandler.post { notify("图片读取失败，请重试", true) }
+                    return@execute
+                }
+                try {
+                    val saved = store.addMilestone(pending.contactId, pending.title, pending.date, ContactMilestone.KIND_PHOTO, bmp)
+                    if (saved == null) {
+                        mainHandler.post { notify("联系人不存在或已被删除", true) }
+                        return@execute
+                    }
+                    mainHandler.post {
+                        refreshContactData(pending.contactId)
+                        notify("已添加纪念图片")
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "add contact photo failed", e)
+                    mainHandler.post { notify("保存纪念图片失败，请重试", true) }
+                } finally {
+                    runCatching { bmp.recycle() }
+                }
+            }
         } else if (requestCode == REQ_CREATE_DOC) {
             val bmp = pendingDocBitmap
             pendingDocBitmap = null
@@ -1197,6 +1754,54 @@ class MainActivity : Activity() {
                     mainHandler.post { notify("图片已保存") }
                 } catch (e: Exception) {
                     mainHandler.post { notify("保存图片失败，请重试", true) }
+                }
+            }
+        } else if (requestCode == REQ_EXPORT_BACKUP) {
+            if (resultCode != RESULT_OK) return
+            val uri = data?.data ?: return
+            worker.execute {
+                try {
+                    val result = contentResolver.openOutputStream(uri)?.use { out ->
+                        ContactBackup.exportTo(store, out)
+                    } ?: throw IllegalStateException("无法写入备份文件")
+                    mainHandler.post {
+                        val msg = "已导出 ${result.contactCount} 个联系人、${result.cardCount} 张名片（含 ${result.imageCount} 张图片）"
+                        transferScreen?.setStatus(msg)
+                        notify("导出成功")
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "export backup failed", e)
+                    mainHandler.post {
+                        transferScreen?.setStatus("导出失败：${e.message ?: "请重试"}", true)
+                        notify("导出失败，请重试", true)
+                    }
+                }
+            }
+        } else if (requestCode == REQ_IMPORT_BACKUP) {
+            if (resultCode != RESULT_OK) return
+            val uri = data?.data ?: return
+            worker.execute {
+                try {
+                    val result = contentResolver.openInputStream(uri)?.use { input ->
+                        ContactBackup.importFrom(this@MainActivity, store, input)
+                    } ?: throw IllegalStateException("无法读取备份文件")
+                    val list = store.list()
+                    linkIndex.rebuild(list)
+                    val contacts = store.contacts()
+                    mainHandler.post {
+                        refreshCardViews(list)
+                        transferScreen?.setSummary(contacts.size, list.size)
+                        val m = result.merge
+                        val msg = "已导入 ${result.contactCount} 个联系人、${result.cardCount} 张名片：新增联系人 ${m.contactsAdded}、名片 ${m.cardsAdded}，更新联系人 ${m.contactsUpdated}、名片 ${m.cardsUpdated}"
+                        transferScreen?.setStatus(msg)
+                        notify("导入完成")
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "import backup failed", e)
+                    mainHandler.post {
+                        transferScreen?.setStatus("导入失败：${e.message ?: "备份文件格式不正确"}", true)
+                        notify("导入失败，请检查备份文件", true)
+                    }
                 }
             }
         }
@@ -1224,6 +1829,7 @@ class MainActivity : Activity() {
         cards.addAll(list)
         if (stage == Stage.HOME) refreshHomeView()
         if (stage == Stage.ALL_CARDS) allCardsScreen?.setCards(list)
+        if (stage == Stage.CONTACTS) contactsScreen?.setData(list, loadContactsNow())
     }
 
     /** 主线程：把保存后的名片同步到列表、详情浮层和编辑浮层 */
@@ -1243,6 +1849,7 @@ class MainActivity : Activity() {
             editCard = saved
             editOverlay?.setCard(saved)
         }
+        refreshContactData(saved.contactId)
         if (notifyText != null) notify(notifyText)
     }
 
@@ -1353,6 +1960,7 @@ class MainActivity : Activity() {
                             if (highlightId == card.id) highlightId = null
                             closeViewer()
                             refreshCardViews(list)
+                            refreshContactData(card.contactId)
                             notify("名片已删除")
                         }
                     } catch (e: Exception) {
@@ -1436,6 +2044,7 @@ class MainActivity : Activity() {
                         val list = store.list()
                         mainHandler.post {
                             refreshCardViews(list)
+                            refreshContactData(contactId)
                         }
                     } catch (e: Exception) {
                         Log.e(TAG, "update contact status failed", e)
@@ -1565,6 +2174,9 @@ class MainActivity : Activity() {
             viewerOverlay != null -> {
                 if (viewerOverlay?.dismissDialog() != true) closeViewer()
             }
+            contactOverlay != null -> {
+                if (contactOverlay?.dismissDialog() != true) closeContactOverlay()
+            }
             stage == Stage.SCANNER -> handleScannerClose()
             stage == Stage.REVIEW -> {
                 if (scanSide == Side.BACK) {
@@ -1582,8 +2194,15 @@ class MainActivity : Activity() {
             }
             stage == Stage.SETTINGS && settingsScreen?.dismissDrawer() == true -> Unit
             stage == Stage.ALL_CARDS && allCardsScreen?.dismissDrawer() == true -> Unit
+            stage == Stage.CONTACTS && contactsScreen?.dismissDrawer() == true -> Unit
+            stage == Stage.TRANSFER && transferScreen?.dismissDrawer() == true -> Unit
+            stage == Stage.WEBUI && webUiScreen?.dismissDialog() == true -> Unit
+            stage == Stage.WEBUI && webUiScreen?.dismissDrawer() == true -> Unit
             stage == Stage.SETTINGS -> showHome()
             stage == Stage.ALL_CARDS -> showHome()
+            stage == Stage.CONTACTS -> showHome()
+            stage == Stage.TRANSFER -> showHome()
+            stage == Stage.WEBUI -> showHome()
             stage == Stage.HOME && homeScreen?.dismissDrawer() == true -> Unit
             else -> super.onBackPressed()
         }
@@ -1593,6 +2212,7 @@ class MainActivity : Activity() {
         super.onDestroy()
         cancelRevealMask()
         scannerScreen?.stopCamera()
+        webUiServer.stop()
         worker.shutdownNow()
         mainHandler.removeCallbacksAndMessages(null)
     }

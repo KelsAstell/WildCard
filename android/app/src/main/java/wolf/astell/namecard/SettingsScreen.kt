@@ -30,6 +30,9 @@ class SettingsScreen(
         fun onSettingsRequestCamera(onReady: () -> Unit)
         fun onSettingsOpenHome()
         fun onSettingsOpenAllCards()
+        fun onSettingsOpenContacts()
+        fun onSettingsOpenTransfer()
+        fun onSettingsOpenWebUi()
     }
 
     private val density = resources.displayMetrics.density
@@ -84,12 +87,14 @@ class SettingsScreen(
     }
 
     init {
-        setBackgroundColor(Ui.BG)
         drawer = SideDrawer(
             this,
             hostContext,
             onOpenHome = { callbacks.onSettingsOpenHome() },
             onOpenAllCards = { callbacks.onSettingsOpenAllCards() },
+            onOpenContacts = { callbacks.onSettingsOpenContacts() },
+            onOpenTransfer = { callbacks.onSettingsOpenTransfer() },
+            onOpenWebUi = { callbacks.onSettingsOpenWebUi() },
             onOpenSettings = {},
         )
         rebuild()
@@ -226,6 +231,8 @@ class SettingsScreen(
     private fun rebuild() {
         val prevScrollY = scrollView?.scrollY ?: 0
         releasePreview()
+        // 主题色可能在页内切换，重建时同步刷新涂鸦背景
+        background = DoodleBackgroundDrawable(hostContext)
         removeAllViews()
         scrollView = null
         previewTexture = null
@@ -234,7 +241,6 @@ class SettingsScreen(
 
         val root = LinearLayout(hostContext).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Ui.BG)
         }
 
         // 顶栏（返回由系统返回手势/返回键处理）
@@ -571,9 +577,11 @@ class SettingsScreen(
         row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         val toggle = Switch(hostContext).apply {
             isChecked = checked
-            thumbTintList = ColorStateList.valueOf(Ui.ACCENT)
+            // 关闭时滑块为灰色，开启后使用主题色
+            thumbTintList = ColorStateList.valueOf(if (checked) Ui.ACCENT else Ui.TEXT_MUTED)
             trackTintList = ColorStateList.valueOf(if (checked) Ui.ACCENT_BORDER else Ui.BORDER)
             setOnCheckedChangeListener { _, value ->
+                thumbTintList = ColorStateList.valueOf(if (value) Ui.ACCENT else Ui.TEXT_MUTED)
                 trackTintList = ColorStateList.valueOf(if (value) Ui.ACCENT_BORDER else Ui.BORDER)
                 onChange(value)
             }

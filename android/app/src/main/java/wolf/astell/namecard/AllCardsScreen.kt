@@ -38,6 +38,9 @@ class AllCardsScreen(
     interface Callbacks {
         fun onAllCardsOpen(card: CardRecord)
         fun onAllCardsOpenHome()
+        fun onAllCardsOpenContacts()
+        fun onAllCardsOpenTransfer()
+        fun onAllCardsOpenWebUi()
         fun onAllCardsOpenSettings()
         fun onAllCardsGetContacts(): List<ContactRecord>
     }
@@ -67,13 +70,16 @@ class AllCardsScreen(
     private var dateEnd: Long? = null
 
     init {
-        setBackgroundColor(Ui.BG)
+        background = DoodleBackgroundDrawable(hostContext)
         buildUi()
         drawer = SideDrawer(
             this,
             hostContext,
             onOpenHome = { callbacks.onAllCardsOpenHome() },
             onOpenAllCards = {},
+            onOpenContacts = { callbacks.onAllCardsOpenContacts() },
+            onOpenTransfer = { callbacks.onAllCardsOpenTransfer() },
+            onOpenWebUi = { callbacks.onAllCardsOpenWebUi() },
             onOpenSettings = { callbacks.onAllCardsOpenSettings() },
         )
         drawer.attach()
@@ -107,7 +113,6 @@ class AllCardsScreen(
     private fun buildUi() {
         val root = LinearLayout(hostContext).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Ui.BG)
         }
         val header = LinearLayout(hostContext).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -610,8 +615,6 @@ class AllCardsScreen(
         val metaLine = buildString {
             append("最后编辑 ${HomeScreen.formatFullTime(card.updatedAt)}")
             if (card.event.isNotBlank()) append(" · ${card.event}")
-            val versions = contactCounts[card.contactId] ?: 1
-            if (versions > 1) append(" · 同一联系人 $versions 个版本")
         }
         col.addView(
             Ui.tv(hostContext, metaLine, 11f, Ui.TEXT_SECONDARY).apply {

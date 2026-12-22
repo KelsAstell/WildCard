@@ -1,7 +1,6 @@
 package wolf.astell.namecard
 
 import android.content.Context
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
@@ -9,6 +8,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
@@ -22,6 +22,9 @@ class SideDrawer(
     private val context: Context,
     private val onOpenHome: () -> Unit,
     private val onOpenAllCards: () -> Unit,
+    private val onOpenContacts: () -> Unit,
+    private val onOpenTransfer: () -> Unit,
+    private val onOpenWebUi: () -> Unit,
     private val onOpenSettings: () -> Unit,
 ) {
     private val density = context.resources.displayMetrics.density
@@ -165,16 +168,12 @@ class SideDrawer(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val brandBadge = TextView(context).apply {
-            text = "W"
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-            setTextColor(Ui.ON_ACCENT)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            background = Ui.rounded(Ui.ACCENT, dp(12f).toFloat())
+        val brandLogo = ImageView(context).apply {
+            setImageResource(R.drawable.app_logo)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "WildCard"
         }
-        brand.addView(brandBadge, LinearLayout.LayoutParams(dp(42f), dp(42f)))
+        brand.addView(brandLogo, LinearLayout.LayoutParams(dp(42f), dp(42f)))
         val brandCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         brandCol.addView(Ui.tv(context, "WildCard", 17f, Ui.TEXT, bold = true))
         brandCol.addView(
@@ -211,6 +210,33 @@ class SideDrawer(
             },
         )
         panel.addView(
+            buildRow("◉", "联系人", "汇总联系信息与时间线") {
+                close()
+                onOpenContacts()
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6f)
+            },
+        )
+        panel.addView(
+            buildRow("⇅", "导入/导出", "备份与恢复联系人数据") {
+                close()
+                onOpenTransfer()
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6f)
+            },
+        )
+        panel.addView(
+            buildRow("▣", "WebUI", "局域网网页访问与接口") {
+                close()
+                onOpenWebUi()
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6f)
+            },
+        )
+        panel.addView(
             buildRow("⚙", "设置", "相机、画质与主题") {
                 close()
                 onOpenSettings()
@@ -229,12 +255,7 @@ class SideDrawer(
                 bottomMargin = dp(6f)
             },
         )
-        panel.addView(
-            Ui.tv(context, "点击空白处或按返回键关闭", 10f, Ui.TEXT_MUTED).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-            },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
-        )
+
         return panel
     }
 

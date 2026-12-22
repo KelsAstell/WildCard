@@ -40,6 +40,20 @@ object CardStatus {
     val PRESETS = listOf(UNEXPANDED, EXPANDED, EXPIRED)
 }
 
+/** 联系人时间线上的自定义节点：纪念日或纪念图片 */
+data class ContactMilestone(
+    val id: String,
+    val title: String,
+    val date: Long,
+    val imagePath: String? = null,
+    val kind: String = KIND_ANNIVERSARY,
+) {
+    companion object {
+        const val KIND_ANNIVERSARY = "anniversary"
+        const val KIND_PHOTO = "photo"
+    }
+}
+
 /** 联系人：同一联系人的多张名片（不同版本）通过 contactId 关联到这里 */
 data class ContactRecord(
     val id: String,
@@ -48,6 +62,10 @@ data class ContactRecord(
     val updatedAt: Long = createdAt,
     /** 是否已扩列等状态挂在联系人下，同一联系人的所有名片版本共享 */
     val status: String = CardStatus.UNEXPANDED,
+    /** 扩列成为好友的日期（时间线节点） */
+    val expandedAt: Long? = null,
+    /** 自定义纪念日与纪念图片 */
+    val milestones: List<ContactMilestone> = emptyList(),
 )
 
 /** 名片档案记录（图片存于应用私有目录） */

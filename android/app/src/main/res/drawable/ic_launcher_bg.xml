@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <!-- 与 logo 背景呼应的蓝色对角渐变 -->
+    <gradient
+        android:angle="315"
+        android:centerColor="#3D7ED1"
+        android:endColor="#2E5FB4"
+        android:startColor="#6FB2F4"
+        android:type="linear" />
+</shape>

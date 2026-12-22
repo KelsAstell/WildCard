@@ -36,6 +36,9 @@ class HomeScreen(
         fun onHomeStartScan(originX: Float, originY: Float)
         fun onHomeOpenSettings()
         fun onHomeOpenAllCards()
+        fun onHomeOpenContacts()
+        fun onHomeOpenTransfer()
+        fun onHomeOpenWebUi()
         fun onHomeOpenCard(card: CardRecord)
         fun onHomeOpenLink(url: String, appUrl: String? = null)
     }
@@ -47,7 +50,6 @@ class HomeScreen(
 
     private val content = LinearLayout(hostContext).apply {
         orientation = LinearLayout.VERTICAL
-        setBackgroundColor(Ui.BG)
         setPadding(dp(18f), dp(18f), dp(18f), dp(112f))
     }
 
@@ -59,7 +61,7 @@ class HomeScreen(
     private var transitioningToAllCards = false
 
     init {
-        setBackgroundColor(Ui.BG)
+        background = DoodleBackgroundDrawable(hostContext)
         scroll = PullToAllScrollView(hostContext, dp(78f).toFloat(), dp(102f).toFloat()) {
             startAllCardsTransition()
         }
@@ -74,6 +76,9 @@ class HomeScreen(
             hostContext,
             onOpenHome = {},
             onOpenAllCards = { callbacks.onHomeOpenAllCards() },
+            onOpenContacts = { callbacks.onHomeOpenContacts() },
+            onOpenTransfer = { callbacks.onHomeOpenTransfer() },
+            onOpenWebUi = { callbacks.onHomeOpenWebUi() },
             onOpenSettings = { callbacks.onHomeOpenSettings() },
         )
         drawer.attach()
@@ -97,6 +102,12 @@ class HomeScreen(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        val logo = ImageView(hostContext).apply {
+            setImageResource(R.drawable.app_logo)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "WildCard"
+        }
+        header.addView(logo, LinearLayout.LayoutParams(dp(48f), dp(48f)).apply { rightMargin = dp(12f) })
         val titleCol = LinearLayout(hostContext).apply { orientation = LinearLayout.VERTICAL }
         titleCol.addView(Ui.tv(hostContext, "WildCard", 25f, Ui.TEXT, bold = true))
         titleCol.addView(
@@ -323,7 +334,7 @@ class HomeScreen(
         )
 
         val latestText = if (cards.isEmpty()) {
-            "还没有收录名片 · 点右下角相机开始扫描"
+            "还没有收录名片捏"
         } else {
             "最近收录 · ${formatFullTime(cards.first().createdAt)}"
         }

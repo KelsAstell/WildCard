@@ -28,7 +28,7 @@ class PromptScreen(
     private var saving = false
 
     init {
-        setBackgroundColor(Ui.BG)
+        background = DoodleBackgroundDrawable(hostContext)
     }
 
     fun setData(front: ScanResult, saving: Boolean) {
@@ -42,7 +42,6 @@ class PromptScreen(
         val busy = saving
         val root = LinearLayout(hostContext).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Ui.BG)
         }
 
         // 顶栏

@@ -58,7 +58,13 @@ class CardViewerOverlay(
         panel.apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20f), dp(18f), dp(20f), dp(16f))
-            background = Ui.rounded(Ui.SURFACE, dp(20f).toFloat(), dp(1f).toFloat(), Ui.BORDER)
+            background = DoodleBackgroundDrawable(
+                hostContext,
+                baseColor = Ui.SURFACE,
+                cornerRadiusPx = dp(20f).toFloat(),
+                borderWidthPx = dp(1f).toFloat(),
+                borderColor = Ui.BORDER,
+            )
             clipToOutline = true
             isClickable = true
             setOnClickListener { }
@@ -521,14 +527,15 @@ class CardViewerOverlay(
                 }
             }
             val frame = FrameLayout(hostContext).apply {
-                background = Ui.rounded(
-                    Ui.SURFACE_ALT,
+                background = Ui.rounded(Ui.SURFACE_ALT, dp(9f).toFloat())
+                clipToOutline = true
+                // 边框画在前景层，避免给缩略图留白边
+                foreground = Ui.rounded(
+                    0x00000000,
                     dp(9f).toFloat(),
                     dp(if (current) 2f else 1f).toFloat(),
                     if (current) Ui.ACCENT else Ui.BORDER,
                 )
-                clipToOutline = true
-                setPadding(dp(3f), dp(3f), dp(3f), dp(3f))
             }
             val img = ImageView(hostContext).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP

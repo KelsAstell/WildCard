@@ -66,7 +66,7 @@ class ReviewScreen(
     private var similarDismissedKey: String? = null
 
     init {
-        setBackgroundColor(Ui.BG)
+        background = DoodleBackgroundDrawable(hostContext)
     }
 
     fun setData(newResult: ScanResult, newSide: Side, newFront: ScanResult?, initialAdjusting: Boolean, newSaving: Boolean) {
@@ -141,7 +141,6 @@ class ReviewScreen(
     private fun buildMain(r: ScanResult): View {
         val root = LinearLayout(hostContext).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Ui.BG)
         }
 
         // 顶栏
@@ -820,7 +819,7 @@ class AdjustView(context: Context, private val callbacks: Callbacks) : FrameLayo
     private lateinit var sideLabel: TextView
 
     init {
-        setBackgroundColor(Ui.BG)
+        background = DoodleBackgroundDrawable(context)
         // 图片铺满整屏，不再被顶部标题栏和底部按钮栏挤压
         imageView = AdjustImageView(context)
         addView(imageView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
