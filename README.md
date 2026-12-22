@@ -22,6 +22,10 @@
   <img src="https://img.shields.io/badge/ZXing-3.5.3-333333?style=flat-square" alt="ZXing 3.5.3" />
 </p>
 
+<p align="center">
+  <a href="https://github.com/KelsAstell/WildCard/releases/latest"><img src="https://img.shields.io/github/v/release/KelsAstell/WildCard?style=flat-square&amp;logo=github&amp;label=release" alt="Latest release" /></a>
+  <a href="https://github.com/KelsAstell/WildCard/releases/latest/download/WildCard-v1.0-release.apk"><img src="https://img.shields.io/badge/Download-APK-2F6FEB?style=flat-square&amp;logo=android&amp;logoColor=white" alt="Download APK" /></a>
+</p>
 
 ## 为什么艾斯要做这个？
 
@@ -100,6 +104,12 @@
 - 相机设置支持前后摄像头切换、480P / 720P / 1080P / 2K 画面大小、画质档位、15 / 30 FPS 目标帧率与画质预览
 
 ## 快速开始
+
+### 下载安装
+
+不想自己编译，可以直接下载最新 Release APK：
+
+[WildCard-v1.0-release.apk](https://github.com/KelsAstell/WildCard/releases/latest/download/WildCard-v1.0-release.apk) · [查看全部 Releases](https://github.com/KelsAstell/WildCard/releases)
 
 ### 环境要求
 
