@@ -53,6 +53,7 @@ class CardViewerOverlay(
     private var statusDialog: View? = null
 
     init {
+        Ui.enableBackdropBlur(this)
         setBackgroundColor(Ui.SCRIM)
         setOnClickListener { callbacks.onViewerClose() }
         panel.apply {
@@ -118,10 +119,15 @@ class CardViewerOverlay(
         }
     }
 
-    private fun removeStatusDialog() {
-        statusDialog?.let { removeView(it) }
+    private fun removeStatusDialog(immediate: Boolean = false) {
+        val d = statusDialog ?: return
         statusDialog = null
         hideKeyboard()
+        if (immediate) {
+            removeView(d)
+        } else {
+            Ui.animateOverlayOut(d) { removeView(d) }
+        }
     }
 
     private fun hideKeyboard() {
@@ -134,7 +140,7 @@ class CardViewerOverlay(
     }
 
     private fun rebuild() {
-        removeStatusDialog()
+        removeStatusDialog(immediate = true)
         panel.removeAllViews()
         // 头部
         val head = LinearLayout(hostContext).apply {
@@ -164,7 +170,7 @@ class CardViewerOverlay(
             bottomMargin = dp(12f)
         })
 
-        // 同一联系人的多个名片版本
+        // 同一联系人的多张名片
         if (contactCards.size > 1) {
             panel.addView(
                 buildVersionStrip(contactCards),
@@ -304,7 +310,7 @@ class CardViewerOverlay(
     }
 
     private fun applyStatus(newStatus: String) {
-        removeStatusDialog()
+        removeStatusDialog(immediate = true)
         if (contactStatus == newStatus) return
         contactStatus = newStatus
         callbacks.onViewerSetContactStatus(card.contactId, newStatus)
@@ -312,12 +318,13 @@ class CardViewerOverlay(
     }
 
     private fun showStatusDialog() {
-        removeStatusDialog()
+        removeStatusDialog(immediate = true)
         val scrim = FrameLayout(hostContext).apply {
             setBackgroundColor(Ui.SCRIM)
             isClickable = true
             setOnClickListener { }
         }
+        Ui.enableBackdropBlur(scrim)
         val box = LinearLayout(hostContext).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18f), dp(14f), dp(18f), dp(14f))
@@ -435,15 +442,17 @@ class CardViewerOverlay(
         scrim.addView(box, FrameLayout.LayoutParams(min(resources.displayMetrics.widthPixels - dp(48f), dp(460f)), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         statusDialog = scrim
         addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        Ui.animateOverlayIn(scrim, box)
     }
 
     private fun showCustomStatusDialog() {
-        removeStatusDialog()
+        removeStatusDialog(immediate = true)
         val scrim = FrameLayout(hostContext).apply {
             setBackgroundColor(Ui.SCRIM)
             isClickable = true
             setOnClickListener { }
         }
+        Ui.enableBackdropBlur(scrim)
         val box = LinearLayout(hostContext).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18f), dp(14f), dp(18f), dp(14f))
@@ -499,6 +508,7 @@ class CardViewerOverlay(
         scrim.addView(box, FrameLayout.LayoutParams(min(resources.displayMetrics.widthPixels - dp(48f), dp(460f)), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         statusDialog = scrim
         addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        Ui.animateOverlayIn(scrim, box)
         input.requestFocus()
         input.postDelayed({
             try {
@@ -512,7 +522,7 @@ class CardViewerOverlay(
     /** 同一联系人的名片版本条：横向缩略图，当前版本高亮，点击切换查看其它版本 */
     private fun buildVersionStrip(cards: List<CardRecord>): View {
         val wrap = LinearLayout(hostContext).apply { orientation = LinearLayout.VERTICAL }
-        wrap.addView(Ui.tv(hostContext, "该联系人的名片版本 · ${cards.size}", 10.5f, Ui.ACCENT, bold = true))
+        wrap.addView(Ui.tv(hostContext, "该联系人有${cards.size}个版本的名片", 10.5f, Ui.ACCENT, bold = true))
         val row = LinearLayout(hostContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL

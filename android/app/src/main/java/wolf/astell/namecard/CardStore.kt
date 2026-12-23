@@ -160,6 +160,7 @@ class CardStore(context: Context) {
                                     imagePath = image,
                                     kind = m.optString("kind", ContactMilestone.KIND_ANNIVERSARY)
                                         .ifBlank { ContactMilestone.KIND_ANNIVERSARY },
+                                    story = m.optString("story", ""),
                                 ),
                             )
                         }
@@ -202,6 +203,7 @@ class CardStore(context: Context) {
                                     put("title", m.title)
                                     put("date", m.date)
                                     put("kind", m.kind)
+                                    if (m.story.isNotEmpty()) put("story", m.story)
                                     m.imagePath?.let { put("image", it) }
                                 },
                             )
@@ -439,6 +441,7 @@ class CardStore(context: Context) {
         date: Long,
         kind: String,
         image: Bitmap? = null,
+        story: String = "",
     ): ContactRecord? {
         val contacts = readContacts().toMutableList()
         val idx = contacts.indexOfFirst { it.id == contactId }
@@ -456,6 +459,7 @@ class CardStore(context: Context) {
             date = date,
             imagePath = imagePath,
             kind = kind,
+            story = story.trim(),
         )
         val current = contacts[idx]
         val saved = current.copy(milestones = current.milestones + milestone, updatedAt = System.currentTimeMillis())
@@ -464,9 +468,9 @@ class CardStore(context: Context) {
         return saved
     }
 
-    /** 修改自定义纪念日/纪念图片的标题与日期 */
+    /** 修改自定义纪念日/纪念图片的标题、日期与详情故事；story 为 null 时保留原值 */
     @Synchronized
-    fun updateMilestone(contactId: String, milestoneId: String, title: String, date: Long): ContactRecord? {
+    fun updateMilestone(contactId: String, milestoneId: String, title: String, date: Long, story: String? = null): ContactRecord? {
         val contacts = readContacts().toMutableList()
         val idx = contacts.indexOfFirst { it.id == contactId }
         if (idx < 0) return null
@@ -477,7 +481,9 @@ class CardStore(context: Context) {
         }
         val saved = current.copy(
             milestones = current.milestones.map {
-                if (it.id == milestoneId) it.copy(title = newTitle, date = date) else it
+                if (it.id == milestoneId) {
+                    it.copy(title = newTitle, date = date, story = story?.trim() ?: it.story)
+                } else it
             },
             updatedAt = System.currentTimeMillis(),
         )
@@ -521,7 +527,7 @@ class CardStore(context: Context) {
         return saved
     }
 
-    /** 修改单张名片的收录日期（联系人的某个名片版本时间线节点） */
+    /** 修改单张名片的收录日期（联系人的某张名片时间线节点） */
     @Synchronized
     fun updateCardCreatedAt(cardId: String, createdAt: Long): CardRecord? {
         val records = list().toMutableList()

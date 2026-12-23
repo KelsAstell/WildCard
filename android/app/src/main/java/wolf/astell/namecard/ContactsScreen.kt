@@ -16,7 +16,7 @@ import android.widget.TextView
 import java.util.Locale
 import kotlin.math.max
 
-/** 联系人页：同一联系人的多个名片版本汇总，联系方式去重，点击进入联系人时间线 */
+/** 联系人页：同一联系人的多张名片汇总，联系方式去重，点击进入联系人时间线 */
 class ContactsScreen(
     private val hostContext: Context,
     initialCards: List<CardRecord>,
@@ -178,7 +178,7 @@ class ContactsScreen(
         col.addView(line1, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         val meta = buildString {
-            append("${contactCards.size} 个名片版本")
+            append("${contactCards.size} 张名片")
             append(" · ${links.size} 条联系方式")
             append(" · 更新 ${ContactAggregator.formatDateShort(contact.updatedAt)}")
         }

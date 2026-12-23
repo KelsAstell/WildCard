@@ -24,7 +24,7 @@
 
 <p align="center">
   <a href="https://github.com/KelsAstell/WildCard/releases/latest"><img src="https://img.shields.io/github/v/release/KelsAstell/WildCard?style=flat-square&amp;logo=github&amp;label=release" alt="Latest release" /></a>
-  <a href="https://github.com/KelsAstell/WildCard/releases/latest/download/WildCard-v1.0-release.apk"><img src="https://img.shields.io/badge/Download-APK-2F6FEB?style=flat-square&amp;logo=android&amp;logoColor=white" alt="Download APK" /></a>
+  <a href="https://github.com/KelsAstell/WildCard/releases/latest/download/WildCard-v1.1-release.apk"><img src="https://img.shields.io/badge/Download-APK-2F6FEB?style=flat-square&amp;logo=android&amp;logoColor=white" alt="Download APK" /></a>
 </p>
 
 ## 为什么艾斯要做这个？
@@ -84,7 +84,7 @@
 
 - 首页展示收录名片数、联系信息数、展会数、最近收录时间与最近名片，附兽聚倒计时入口
 - 所有名片页支持按昵称、状态、展会、联系信息搜索（支持 `*` `?` 通配符），高级筛选支持日期范围、展会多选、状态标签多选
-- 名片详情页可查看正反面、保存图片、修改扩列状态、跳转联系方式，并在同一联系人的多个名片版本间切换
+- 名片详情页可查看正反面、保存图片、修改扩列状态、跳转联系方式，并在同一联系人的多张名片间切换
 - 同一联系人的多版名片会自动聚合，联系方式去重，扩列状态与「扩列成为好友」日期挂在联系人下共享
 - 联系人时间线串联「收到第 N 版名片」「扩列成为好友」「自定义纪念日」「纪念图片」等节点，可调整节点日期，并一键生成分享时间线长图
 - 支持自定义扩列状态标签与常用展会标签
@@ -109,7 +109,7 @@
 
 不想自己编译，可以直接下载最新 Release APK：
 
-[WildCard-v1.0-release.apk](https://github.com/KelsAstell/WildCard/releases/latest/download/WildCard-v1.0-release.apk) · [查看全部 Releases](https://github.com/KelsAstell/WildCard/releases)
+[WildCard-v1.1-release.apk](https://github.com/KelsAstell/WildCard/releases/latest/download/WildCard-v1.1-release.apk) · [查看全部 Releases](https://github.com/KelsAstell/WildCard/releases)
 
 ### 环境要求
 

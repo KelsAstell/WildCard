@@ -32,8 +32,9 @@ class ContactDetailOverlay(
         fun onContactClose()
         fun onContactOpenLink(url: String)
         fun onContactOpenCard(card: CardRecord)
-        fun onContactAddAnniversary(contactId: String, title: String, date: Long)
-        fun onContactAddPhoto(contactId: String, title: String, date: Long)
+        fun onContactAddAnniversary(contactId: String, title: String, date: Long, story: String)
+        fun onContactAddPhoto(contactId: String, title: String, date: Long, story: String)
+        fun onContactEditMilestone(contactId: String, milestoneId: String, title: String, date: Long, story: String)
         fun onContactEditNodeDate(contactId: String, node: TimelineNode, date: Long)
         fun onContactDeleteMilestone(contactId: String, milestoneId: String)
         fun onContactShare(contactId: String)
@@ -49,6 +50,7 @@ class ContactDetailOverlay(
     private var dialog: View? = null
 
     init {
+        Ui.enableBackdropBlur(this)
         setBackgroundColor(Ui.SCRIM)
         setOnClickListener { callbacks.onContactClose() }
         panel.apply {
@@ -104,10 +106,15 @@ class ContactDetailOverlay(
         }
     }
 
-    private fun removeDialog() {
-        dialog?.let { removeView(it) }
+    private fun removeDialog(immediate: Boolean = false) {
+        val d = dialog ?: return
         dialog = null
         hideKeyboard()
+        if (immediate) {
+            removeView(d)
+        } else {
+            Ui.animateOverlayOut(d) { removeView(d) }
+        }
     }
 
     private fun hideKeyboard() {
@@ -120,7 +127,7 @@ class ContactDetailOverlay(
     }
 
     private fun rebuild() {
-        removeDialog()
+        removeDialog(immediate = true)
         panel.removeAllViews()
         val contactCards = ContactAggregator.cardsOf(contact.id, cards)
         val links = ContactAggregator.dedupeLinks(contactCards)
@@ -140,7 +147,7 @@ class ContactDetailOverlay(
             },
         )
         val meta = buildString {
-            append("${contactCards.size} 个名片版本")
+            append("${contactCards.size} 张名片")
             append(" · ${links.size} 条联系方式")
             append("\n创建时间：${ContactAggregator.formatDateShort(contact.createdAt)}")
         }
@@ -271,19 +278,21 @@ class ContactDetailOverlay(
                 },
             )
         } else {
+            val timeline = TimelineRailContainer(hostContext)
             for ((index, node) in nodes.withIndex()) {
-                panel.addView(
-                    buildTimelineRow(node, index == 0, index == nodes.lastIndex),
+                timeline.addView(
+                    buildTimelineRow(node),
                     LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                         topMargin = if (index == 0) dp(4f) else dp(2f)
                         bottomMargin = if (index == nodes.lastIndex) 0 else dp(8f)
                     },
                 )
             }
+            panel.addView(timeline, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
     }
 
-    private fun buildTimelineRow(node: TimelineNode, first: Boolean, last: Boolean): View {
+    private fun buildTimelineRow(node: TimelineNode): View {
         val row = LinearLayout(hostContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.TOP
@@ -294,7 +303,7 @@ class ContactDetailOverlay(
             TimelineNodeType.ANNIVERSARY -> 0xFFF59E0B.toInt()
             TimelineNodeType.PHOTO -> 0xFF10B981.toInt()
         }
-        val rail = TimelineRailView(hostContext, dotColor, Ui.BORDER, !first, !last)
+        val rail = TimelineRailView(hostContext, dotColor)
         row.addView(rail, LinearLayout.LayoutParams(dp(22f), LinearLayout.LayoutParams.MATCH_PARENT))
 
         val card = LinearLayout(hostContext).apply {
@@ -324,6 +333,13 @@ class ContactDetailOverlay(
         topRow.addView(editDate, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         val milestone = node.milestone
         if (milestone != null) {
+            val edit = Ui.tv(hostContext, "编辑", 10.5f, Ui.ACCENT).apply {
+                isClickable = true
+                setPadding(dp(8f), dp(4f), dp(4f), dp(4f))
+                background = Ui.ripple(Ui.rounded(0x00000000, dp(8f).toFloat()))
+                setOnClickListener { showEditNodeDialog(milestone) }
+            }
+            topRow.addView(edit, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             val del = Ui.tv(hostContext, "删除", 10.5f, Ui.DANGER).apply {
                 isClickable = true
                 setPadding(dp(8f), dp(4f), dp(4f), dp(4f))
@@ -346,6 +362,15 @@ class ContactDetailOverlay(
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     topMargin = dp(3f)
                 },
+            )
+        }
+        if (node.story.isNotBlank()) {
+            card.addView(
+                Ui.tv(hostContext, node.story, 12f, Ui.TEXT_SECONDARY).apply {
+                    setLineSpacing(dp(3f).toFloat(), 1.2f)
+                    setPadding(0, dp(6f), 0, 0)
+                },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
             )
         }
 
@@ -432,12 +457,13 @@ class ContactDetailOverlay(
     }
 
     private fun showAddNodeDialog(photo: Boolean) {
-        removeDialog()
+        removeDialog(immediate = true)
         val scrim = FrameLayout(hostContext).apply {
             setBackgroundColor(Ui.SCRIM)
             isClickable = true
             setOnClickListener { }
         }
+        Ui.enableBackdropBlur(scrim)
         val box = LinearLayout(hostContext).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18f), dp(14f), dp(18f), dp(14f))
@@ -466,6 +492,28 @@ class ContactDetailOverlay(
         box.addView(
             input,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44f)).apply { topMargin = dp(10f) },
+        )
+        box.addView(
+            Ui.tv(hostContext, "详情故事（可选）", 11f, Ui.TEXT_MUTED, bold = true),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(10f)
+            },
+        )
+        val storyInput = EditText(hostContext).apply {
+            hint = if (photo) "写下这张图片背后的故事" else "写下这一天想记住的事"
+            setHintTextColor(Ui.TEXT_MUTED)
+            setTextColor(Ui.TEXT)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            isSingleLine = false
+            minLines = 2
+            gravity = Gravity.TOP or Gravity.START
+            background = Ui.rounded(Ui.SURFACE_ALT, dp(12f).toFloat(), dp(1.2f).toFloat(), Ui.BORDER)
+            setPadding(dp(12f), dp(9f), dp(12f), dp(9f))
+        }
+        box.addView(
+            storyInput,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(84f)).apply { topMargin = dp(4f) },
         )
 
         var chosenDate = nowNoon()
@@ -507,12 +555,13 @@ class ContactDetailOverlay(
         val confirm = Ui.button(hostContext, if (photo) "选择图片" else "添加", Ui.BtnStyle.PRIMARY, 13f).apply {
             setOnClickListener {
                 val title = input.text.toString().trim().ifBlank { if (photo) "纪念图片" else "纪念日" }
+                val story = storyInput.text.toString().trim()
                 val date = chosenDate
                 removeDialog()
                 if (photo) {
-                    callbacks.onContactAddPhoto(contact.id, title, date)
+                    callbacks.onContactAddPhoto(contact.id, title, date, story)
                 } else {
-                    callbacks.onContactAddAnniversary(contact.id, title, date)
+                    callbacks.onContactAddAnniversary(contact.id, title, date, story)
                 }
             }
         }
@@ -522,12 +571,11 @@ class ContactDetailOverlay(
         val cardW = min(dp(460f), resources.displayMetrics.widthPixels - dp(40f))
         scrim.addView(
             box,
-            FrameLayout.LayoutParams(cardW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-                topMargin = dp(24f)
-            },
+            FrameLayout.LayoutParams(cardW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
         )
         dialog = scrim
         addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        Ui.animateOverlayIn(scrim, box)
         input.requestFocus()
         input.postDelayed({
             try {
@@ -538,14 +586,139 @@ class ContactDetailOverlay(
         }, 120)
     }
 
+    private fun showEditNodeDialog(milestone: ContactMilestone) {
+        removeDialog(immediate = true)
+        val isPhoto = milestone.kind == ContactMilestone.KIND_PHOTO
+        val scrim = FrameLayout(hostContext).apply {
+            setBackgroundColor(Ui.SCRIM)
+            isClickable = true
+            setOnClickListener { }
+        }
+        Ui.enableBackdropBlur(scrim)
+        val box = LinearLayout(hostContext).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18f), dp(14f), dp(18f), dp(14f))
+            background = Ui.rounded(Ui.SURFACE, dp(20f).toFloat(), dp(1f).toFloat(), Ui.BORDER)
+            clipToOutline = true
+            isClickable = true
+        }
+        box.addView(Ui.tv(hostContext, if (isPhoto) "编辑纪念图片" else "编辑自定义纪念日", 17f, Ui.TEXT, bold = true))
+        box.addView(
+            Ui.tv(hostContext, "修改名称、日期与详情故事", 11f, Ui.TEXT_MUTED),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4f)
+            },
+        )
+        val input = EditText(hostContext).apply {
+            setText(milestone.title)
+            hint = if (isPhoto) "名称，如：第一次合影" else "名称，如：相识纪念日"
+            setHintTextColor(Ui.TEXT_MUTED)
+            setTextColor(Ui.TEXT)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14f)
+            isSingleLine = true
+            maxLines = 1
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            background = Ui.rounded(Ui.SURFACE_ALT, dp(12f).toFloat(), dp(1.2f).toFloat(), Ui.BORDER)
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+        }
+        box.addView(
+            input,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44f)).apply { topMargin = dp(10f) },
+        )
+        box.addView(
+            Ui.tv(hostContext, "详情故事（可选）", 11f, Ui.TEXT_MUTED, bold = true),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(10f)
+            },
+        )
+        val storyInput = EditText(hostContext).apply {
+            setText(milestone.story)
+            hint = if (isPhoto) "写下这张图片背后的故事" else "写下这一天想记住的事"
+            setHintTextColor(Ui.TEXT_MUTED)
+            setTextColor(Ui.TEXT)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            isSingleLine = false
+            minLines = 2
+            gravity = Gravity.TOP or Gravity.START
+            background = Ui.rounded(Ui.SURFACE_ALT, dp(12f).toFloat(), dp(1.2f).toFloat(), Ui.BORDER)
+            setPadding(dp(12f), dp(9f), dp(12f), dp(9f))
+        }
+        box.addView(
+            storyInput,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(84f)).apply { topMargin = dp(4f) },
+        )
+
+        var chosenDate = milestone.date
+        val dateRow = LinearLayout(hostContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10f), 0, 0)
+        }
+        dateRow.addView(Ui.tv(hostContext, "日期", 11.5f, Ui.TEXT_MUTED, bold = true))
+        val dateBtn = TextView(hostContext).apply {
+            text = ContactAggregator.formatDateCN(chosenDate)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(Ui.ACCENT)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setPadding(dp(12f), dp(7f), dp(12f), dp(7f))
+            background = Ui.ripple(Ui.rounded(Ui.ACCENT_SOFT, dp(12f).toFloat(), dp(1f).toFloat(), Ui.ACCENT_BORDER))
+            isClickable = true
+            setOnClickListener {
+                pickDate(chosenDate) { picked ->
+                    chosenDate = picked
+                    text = ContactAggregator.formatDateCN(picked)
+                }
+            }
+        }
+        dateRow.addView(
+            dateBtn,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = dp(10f)
+            },
+        )
+        box.addView(dateRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val foot = LinearLayout(hostContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(14f), 0, 0)
+        }
+        foot.addView(View(hostContext), LinearLayout.LayoutParams(0, 1, 1f))
+        val cancel = Ui.button(hostContext, "取消", Ui.BtnStyle.SOFT, 13f).apply { setOnClickListener { removeDialog() } }
+        foot.addView(cancel, LinearLayout.LayoutParams(dp(84f), dp(38f)))
+        val confirm = Ui.button(hostContext, "保存", Ui.BtnStyle.PRIMARY, 13f).apply {
+            setOnClickListener {
+                val title = input.text.toString().trim().ifBlank { milestone.title }
+                val story = storyInput.text.toString().trim()
+                val date = chosenDate
+                removeDialog()
+                callbacks.onContactEditMilestone(contact.id, milestone.id, title, date, story)
+            }
+        }
+        foot.addView(confirm, LinearLayout.LayoutParams(dp(84f), dp(38f)).apply { leftMargin = dp(8f) })
+        box.addView(foot, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val cardW = min(dp(460f), resources.displayMetrics.widthPixels - dp(40f))
+        scrim.addView(
+            box,
+            FrameLayout.LayoutParams(cardW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
+        )
+        dialog = scrim
+        addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        Ui.animateOverlayIn(scrim, box)
+    }
+
     private fun showDeleteConfirm(node: TimelineNode) {
-        removeDialog()
+        removeDialog(immediate = true)
         val milestone = node.milestone ?: return
         val scrim = FrameLayout(hostContext).apply {
             setBackgroundColor(Ui.SCRIM)
             isClickable = true
             setOnClickListener { }
         }
+        Ui.enableBackdropBlur(scrim)
         val box = LinearLayout(hostContext).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18f), dp(14f), dp(18f), dp(14f))
@@ -586,6 +759,7 @@ class ContactDetailOverlay(
         scrim.addView(box, FrameLayout.LayoutParams(cardW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         dialog = scrim
         addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        Ui.animateOverlayIn(scrim, box)
     }
 
     private fun decodeImage(path: String, targetPx: Int = 720): Bitmap? {
@@ -602,21 +776,39 @@ class ContactDetailOverlay(
     }
 }
 
-/** 时间线行左侧的竖线与圆点 */
-private class TimelineRailView(
-    context: Context,
-    dotColor: Int,
-    lineColor: Int,
-    private val drawTop: Boolean,
-    private val drawBottom: Boolean,
-) : View(context) {
+/** 时间线容器：在所有行背后绘制一条连续竖线，贯穿行间空隙 */
+private class TimelineRailContainer(context: Context) : LinearLayout(context) {
     private val density = resources.displayMetrics.density
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1.5f * density
-        color = lineColor
+        color = Ui.BORDER
         strokeCap = Paint.Cap.ROUND
     }
+    private val dotY = TimelineRailView.dotCenterY(context)
+    private val railCx = 11f * density
+
+    init {
+        orientation = VERTICAL
+        setWillNotDraw(false)
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        if (childCount >= 2) {
+            val top = getChildAt(0).top + dotY
+            val bottom = getChildAt(childCount - 1).top + dotY
+            if (bottom > top) canvas.drawLine(railCx, top, railCx, bottom, linePaint)
+        }
+        super.dispatchDraw(canvas)
+    }
+}
+
+/** 时间线行左侧的圆点（竖线由 TimelineRailContainer 统一绘制） */
+private class TimelineRailView(
+    context: Context,
+    dotColor: Int,
+) : View(context) {
+    private val density = resources.displayMetrics.density
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = dotColor
@@ -625,14 +817,16 @@ private class TimelineRailView(
         style = Paint.Style.FILL
         color = Ui.SURFACE
     }
-    private val dotY = 24f * density
+    private val dotY = dotCenterY(context)
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val cx = width / 2f
-        if (drawTop) canvas.drawLine(cx, 0f, cx, dotY, linePaint)
-        if (drawBottom) canvas.drawLine(cx, dotY, cx, height.toFloat(), linePaint)
         canvas.drawCircle(cx, dotY, 5f * density, dotPaint)
         canvas.drawCircle(cx, dotY, 2f * density, holePaint)
+    }
+
+    companion object {
+        fun dotCenterY(context: Context): Float = 24f * context.resources.displayMetrics.density
     }
 }

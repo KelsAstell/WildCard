@@ -54,6 +54,7 @@ object ContactBackup {
                     put("title", m.title)
                     put("date", m.date)
                     put("kind", m.kind)
+                    if (m.story.isNotEmpty()) put("story", m.story)
                 }
                 val imageFile = m.imagePath?.let { File(it) }
                 if (imageFile != null && imageFile.exists() && imageFile.canRead()) {
@@ -201,6 +202,7 @@ object ContactBackup {
                                 imagePath = resolveImage(m.optString("image")),
                                 kind = m.optString("kind", ContactMilestone.KIND_ANNIVERSARY)
                                     .ifBlank { ContactMilestone.KIND_ANNIVERSARY },
+                                story = m.optString("story", ""),
                             ),
                         )
                     }

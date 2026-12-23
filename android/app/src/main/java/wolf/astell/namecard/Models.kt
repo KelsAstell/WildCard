@@ -47,6 +47,8 @@ data class ContactMilestone(
     val date: Long,
     val imagePath: String? = null,
     val kind: String = KIND_ANNIVERSARY,
+    /** 详情故事（可选） */
+    val story: String = "",
 ) {
     companion object {
         const val KIND_ANNIVERSARY = "anniversary"

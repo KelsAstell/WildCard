@@ -53,6 +53,7 @@ class CardEditOverlay(
         val contact = callbacks.onEditGetContacts().firstOrNull { it.id == initialCard.contactId }
         editingContactName = contact?.name?.takeIf { it.isNotBlank() }
             ?: initialCard.name.ifBlank { "未命名联系人" }
+        Ui.enableBackdropBlur(this)
         setBackgroundColor(Ui.SCRIM)
         isClickable = true
         setOnClickListener { }
@@ -99,10 +100,15 @@ class CardEditOverlay(
         }
     }
 
-    private fun removeModal() {
-        modal?.let { removeView(it) }
+    private fun removeModal(immediate: Boolean = false) {
+        val m = modal ?: return
         modal = null
         hideKeyboard()
+        if (immediate) {
+            removeView(m)
+        } else {
+            Ui.animateOverlayOut(m) { removeView(m) }
+        }
     }
 
     private fun rebuild() {
@@ -171,44 +177,21 @@ class CardEditOverlay(
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4f) },
         )
 
-        // 所属联系人：多个版本的名片可关联到同一个联系人
+        // 所属联系人：支持输入联想已有联系人，也可直接输入新联系人名称
         val contacts = callbacks.onEditGetContacts()
         val contactCounts = callbacks.onEditGetContactCardCounts()
-        val currentContact = contacts.firstOrNull { it.id == selectedContactId }
         panel.addView(
             Ui.tv(hostContext, "所属联系人", 11.5f, Ui.ACCENT, bold = true),
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10f) },
         )
-        val contactRow = LinearLayout(hostContext).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
-            background = Ui.ripple(Ui.rounded(Ui.SURFACE_ALT, dp(12f).toFloat(), dp(1f).toFloat(), Ui.BORDER))
-            isClickable = true
-            setOnClickListener { showContactPicker() }
+        val contactSuggestBox = LinearLayout(hostContext).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
         }
-        val contactSummary = if (currentContact != null) {
-            val count = contactCounts[currentContact.id] ?: 1
-            "${currentContact.name} · $count 个版本"
-        } else {
-            "新建联系人"
-        }
-        contactRow.addView(
-            Ui.tv(hostContext, contactSummary, 12.5f, Ui.TEXT, bold = true).apply {
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
-        )
-        contactRow.addView(Ui.tv(hostContext, "选择 ›", 11.5f, Ui.TEXT_MUTED))
-        panel.addView(
-            contactRow,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6f) },
-        )
         val contactNameInput = EditText(hostContext).apply {
             setText(editingContactName)
             setSelection(text.length)
-            hint = "联系人名称"
+            hint = "输入联系人名称"
             setHintTextColor(Ui.TEXT_MUTED)
             setTextColor(Ui.TEXT)
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14f)
@@ -218,20 +201,75 @@ class CardEditOverlay(
             inputType = InputType.TYPE_CLASS_TEXT
             background = Ui.rounded(Ui.SURFACE_ALT, dp(12f).toFloat(), dp(1.2f).toFloat(), Ui.BORDER)
             setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-                override fun afterTextChanged(s: Editable?) {
-                    editingContactName = s?.toString().orEmpty()
-                }
-            })
         }
+        fun renderContactSuggestions(query: String) {
+            contactSuggestBox.removeAllViews()
+            val q = query.trim()
+            val matches = if (q.isEmpty()) emptyList() else contacts
+                .filter { it.name.isNotBlank() && it.name.contains(q, ignoreCase = true) }
+                .take(6)
+            if (matches.isEmpty()) {
+                contactSuggestBox.visibility = View.GONE
+                return
+            }
+            contactSuggestBox.visibility = View.VISIBLE
+            for (c in matches) {
+                val count = contactCounts[c.id] ?: 0
+                val row = LinearLayout(hostContext).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
+                    background = Ui.ripple(Ui.rounded(Ui.SURFACE_ALT, dp(10f).toFloat(), dp(1f).toFloat(), Ui.BORDER))
+                    isClickable = true
+                    setOnClickListener {
+                        selectedContactId = c.id
+                        editingContactName = c.name
+                        contactNameInput.setText(c.name)
+                        contactNameInput.setSelection(c.name.length)
+                        contactSuggestBox.visibility = View.GONE
+                        contactNameInput.clearFocus()
+                        hideKeyboard()
+                    }
+                }
+                row.addView(
+                    Ui.tv(hostContext, c.name, 12.5f, Ui.TEXT, bold = true).apply {
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    },
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+                )
+                row.addView(Ui.tv(hostContext, "$count 个版本", 10.5f, Ui.TEXT_MUTED))
+                contactSuggestBox.addView(
+                    row,
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(4f)
+                    },
+                )
+            }
+        }
+        contactNameInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                editingContactName = s?.toString().orEmpty()
+                val exact = contacts.firstOrNull { it.name.isNotBlank() && it.name == editingContactName.trim() }
+                selectedContactId = exact?.id ?: ""
+                renderContactSuggestions(editingContactName)
+            }
+        })
         panel.addView(
             contactNameInput,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44f)).apply { topMargin = dp(6f) },
         )
+        panel.addView(contactSuggestBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        panel.addView(
+            Ui.tv(hostContext, "输入一个字可匹配已有联系人，输入新名称则新建联系人", 10.5f, Ui.TEXT_MUTED).apply {
+                setPadding(dp(2f), dp(4f), 0, 0)
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
 
-        // 收到名片的展会（自定义字段）
+        // 收到名片的展会（自定义字段，支持输入联想历史展会）
         panel.addView(
             Ui.tv(hostContext, "收到名片的展会", 11.5f, Ui.ACCENT, bold = true),
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10f) },
@@ -249,27 +287,30 @@ class CardEditOverlay(
             inputType = InputType.TYPE_CLASS_TEXT
             background = Ui.rounded(Ui.SURFACE_ALT, dp(12f).toFloat(), dp(1.2f).toFloat(), Ui.BORDER)
             setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-                override fun afterTextChanged(s: Editable?) {
-                    editingEvent = s?.toString().orEmpty()
-                }
-            })
         }
-        panel.addView(
-            eventInput,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44f)).apply { topMargin = dp(6f) },
-        )
         val eventTags = callbacks.onEditGetEventTags().filter { it.isNotBlank() }
-        if (eventTags.isNotEmpty()) {
-            val chipsRow = LinearLayout(hostContext).apply { orientation = LinearLayout.HORIZONTAL }
-            for (tag in eventTags) {
+        val chipsRow = LinearLayout(hostContext).apply { orientation = LinearLayout.HORIZONTAL }
+        val chipScroll = android.widget.HorizontalScrollView(hostContext).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chipsRow)
+            visibility = View.GONE
+        }
+        fun renderEventSuggestions(query: String) {
+            chipsRow.removeAllViews()
+            val q = query.trim()
+            val matches = eventTags.filter { q.isEmpty() || it.contains(q, ignoreCase = true) }.take(8)
+            if (matches.isEmpty()) {
+                chipScroll.visibility = View.GONE
+                return
+            }
+            chipScroll.visibility = View.VISIBLE
+            for (tag in matches) {
                 val chip = Ui.button(hostContext, tag, Ui.BtnStyle.CHIP, 11f).apply {
                     setOnClickListener {
                         editingEvent = tag
                         eventInput.setText(tag)
                         eventInput.setSelection(tag.length)
+                        renderEventSuggestions(tag)
                         callbacks.onEditEventTagSelected(tag)
                     }
                 }
@@ -278,17 +319,26 @@ class CardEditOverlay(
                     LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30f)).apply { rightMargin = dp(6f) },
                 )
             }
-            val chipScroll = android.widget.HorizontalScrollView(hostContext).apply {
-                isHorizontalScrollBarEnabled = false
-                addView(chipsRow)
-            }
-            panel.addView(
-                chipScroll,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(6f)
-                },
-            )
         }
+        eventInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                editingEvent = s?.toString().orEmpty()
+                renderEventSuggestions(editingEvent)
+            }
+        })
+        panel.addView(
+            eventInput,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44f)).apply { topMargin = dp(6f) },
+        )
+        panel.addView(
+            chipScroll,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6f)
+            },
+        )
+        renderEventSuggestions(editingEvent)
 
         // 图片
         panel.addView(
@@ -450,7 +500,7 @@ class CardEditOverlay(
     }
 
     private fun showContactPicker() {
-        removeModal()
+        removeModal(immediate = true)
         val contacts = callbacks.onEditGetContacts()
         val counts = callbacks.onEditGetContactCardCounts()
         val scrim = FrameLayout(hostContext).apply {
@@ -458,6 +508,7 @@ class CardEditOverlay(
             isClickable = true
             setOnClickListener { }
         }
+        Ui.enableBackdropBlur(scrim)
         val box = LinearLayout(hostContext).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18f), dp(14f), dp(18f), dp(14f))
@@ -506,15 +557,15 @@ class CardEditOverlay(
         optionRow("＋ 新建联系人", "保存时自动创建一个新联系人", selectedContactId.isBlank()) {
             selectedContactId = ""
             if (editingContactName.isBlank()) editingContactName = editingName.trim()
-            removeModal()
+            removeModal(immediate = true)
             rebuild()
         }
         for (c in contacts) {
             val count = counts[c.id] ?: 0
-            optionRow(c.name.ifBlank { "未命名联系人" }, "$count 个名片版本", c.id == selectedContactId) {
+            optionRow(c.name.ifBlank { "未命名联系人" }, "$count 张名片", c.id == selectedContactId) {
                 selectedContactId = c.id
                 editingContactName = c.name
-                removeModal()
+                removeModal(immediate = true)
                 rebuild()
             }
         }
@@ -537,15 +588,17 @@ class CardEditOverlay(
         scrim.addView(scroll, FrameLayout.LayoutParams(boxW, boxH, Gravity.CENTER))
         modal = scrim
         addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        Ui.animateOverlayIn(scrim, scroll)
     }
 
     private fun showLinkEditor(index: Int?, link: QrLink?) {
-        removeModal()
+        removeModal(immediate = true)
         val scrim = FrameLayout(hostContext).apply {
             setBackgroundColor(Ui.SCRIM)
             isClickable = true
             setOnClickListener { }
         }
+        Ui.enableBackdropBlur(scrim)
         val box = LinearLayout(hostContext).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18f), dp(14f), dp(18f), dp(14f))
@@ -621,7 +674,7 @@ class CardEditOverlay(
                     } else {
                         editingLinks.add(updated)
                     }
-                    removeModal()
+                    removeModal(immediate = true)
                     rebuild()
                 }
             }
@@ -633,6 +686,7 @@ class CardEditOverlay(
         scrim.addView(box, FrameLayout.LayoutParams(boxW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         modal = scrim
         addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        Ui.animateOverlayIn(scrim, box)
         urlInput.requestFocus()
         urlInput.postDelayed({
             try {

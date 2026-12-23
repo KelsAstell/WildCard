@@ -1,8 +1,9 @@
 package wolf.astell.namecard
 
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
@@ -10,12 +11,12 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
 
 /** WebUI 配置页：开关、端口、访问密码、监听范围与安全提示 */
@@ -49,6 +50,16 @@ class WebUiScreen(
     private var confirmDialog: View? = null
     private lateinit var drawer: SideDrawer
 
+    private var contentList: LinearLayout? = null
+    private var statusCardView: View? = null
+    private var portInput: EditText? = null
+    private var portError: TextView? = null
+    private var passwordWrap: LinearLayout? = null
+    private var passwordError: TextView? = null
+    private val saveHandler = Handler(Looper.getMainLooper())
+    private var pendingSave: Runnable? = null
+    private var suppressAutoSave = false
+
     init {
         drawer = SideDrawer(
             this,
@@ -67,19 +78,109 @@ class WebUiScreen(
         saved = config
         status = newStatus
         lanIp = newLanIp
-        draftEnabled = config.enabled
-        draftBindAll = config.bindAll
-        draftPort = config.port.toString()
-        draftPassword = config.password
-        rebuild()
+        // 自动保存回传时只刷新状态卡片，避免重建导致输入框失焦
+        refreshStatusCard()
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelPendingSave()
+        super.onDetachedFromWindow()
+    }
+
+    private fun portValue(): Int? =
+        draftPort.trim().toIntOrNull()?.takeIf { it in WebUiConfig.MIN_PORT..WebUiConfig.MAX_PORT }
+
+    private fun isPortValid(): Boolean = portValue() != null
+
+    private fun isPasswordValid(): Boolean = draftPassword.isNotBlank()
+
+    /** 端口 / 密码校验并高亮异常输入框 */
+    private fun applyValidationUi() {
+        val portOk = isPortValid()
+        portInput?.background = Ui.rounded(
+            Ui.SURFACE_ALT,
+            dp(12f).toFloat(),
+            dp(1.2f).toFloat(),
+            if (portOk) Ui.BORDER else Ui.DANGER,
+        )
+        portError?.apply {
+            text = if (portOk) "" else "端口号需在 ${WebUiConfig.MIN_PORT} - ${WebUiConfig.MAX_PORT} 之间"
+            visibility = if (portOk) View.GONE else View.VISIBLE
+        }
+        val pwOk = isPasswordValid()
+        passwordWrap?.background = Ui.rounded(
+            Ui.SURFACE_ALT,
+            dp(12f).toFloat(),
+            dp(1.2f).toFloat(),
+            if (pwOk) Ui.BORDER else Ui.DANGER,
+        )
+        passwordError?.apply {
+            text = if (pwOk) "" else "请填写访问密码"
+            visibility = if (pwOk) View.GONE else View.VISIBLE
+        }
+    }
+
+    private fun cancelPendingSave() {
+        pendingSave?.let { saveHandler.removeCallbacks(it) }
+        pendingSave = null
+    }
+
+    /** 输入合法时自动保存；开启状态下的有效修改会直接重启/停止服务 */
+    private fun autoSave(immediate: Boolean = false) {
+        applyValidationUi()
+        val port = portValue()
+        if (port == null || !isPasswordValid()) {
+            cancelPendingSave()
+            return
+        }
+        val config = WebUiConfig(
+            enabled = draftEnabled,
+            port = port,
+            password = draftPassword,
+            bindAll = draftBindAll,
+        )
+        if (config == saved) {
+            cancelPendingSave()
+            return
+        }
+        cancelPendingSave()
+        if (immediate) {
+            callbacks.onWebUiSave(config)
+            return
+        }
+        val runnable = Runnable {
+            pendingSave = null
+            callbacks.onWebUiSave(config)
+        }
+        pendingSave = runnable
+        saveHandler.postDelayed(runnable, 500L)
+    }
+
+    private fun refreshStatusCard() {
+        val list = contentList ?: return
+        val old = statusCardView ?: return
+        val index = list.indexOfChild(old)
+        if (index < 0) return
+        val updated = buildStatusCard()
+        list.removeViewAt(index)
+        list.addView(
+            updated,
+            index,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+        statusCardView = updated
     }
 
     fun dismissDrawer(): Boolean = drawer.dismiss()
 
-    fun dismissDialog(): Boolean {
+    fun dismissDialog(immediate: Boolean = false): Boolean {
         val d = confirmDialog ?: return false
-        removeView(d)
         confirmDialog = null
+        if (immediate) {
+            removeView(d)
+        } else {
+            Ui.animateOverlayOut(d) { removeView(d) }
+        }
         return true
     }
 
@@ -93,6 +194,7 @@ class WebUiScreen(
     }
 
     private fun rebuild() {
+        suppressAutoSave = true
         confirmDialog = null
         // 主题色可能在页内切换，重建时同步刷新涂鸦背景
         background = DoodleBackgroundDrawable(hostContext)
@@ -112,8 +214,11 @@ class WebUiScreen(
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18f), dp(6f), dp(18f), dp(24f))
         }
+        contentList = list
 
-        list.addView(buildStatusCard(), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val statusCard = buildStatusCard()
+        statusCardView = statusCard
+        list.addView(statusCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         list.addView(
             buildEnableCard(),
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10f) },
@@ -135,45 +240,12 @@ class WebUiScreen(
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10f) },
         )
 
-        val errorText = Ui.tv(hostContext, "", 12f, Ui.DANGER, bold = true).apply {
-            visibility = View.GONE
-            setPadding(0, dp(10f), 0, 0)
-        }
-        list.addView(errorText, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-
-        val saveBtn = Ui.button(hostContext, "保存并应用", Ui.BtnStyle.PRIMARY, 14f).apply {
-            setOnClickListener {
-                val portNum = draftPort.trim().toIntOrNull()
-                if (portNum == null || portNum !in WebUiConfig.MIN_PORT..WebUiConfig.MAX_PORT) {
-                    errorText.text = "端口号需在 ${WebUiConfig.MIN_PORT} - ${WebUiConfig.MAX_PORT} 之间"
-                    errorText.visibility = View.VISIBLE
-                    return@setOnClickListener
-                }
-                if (draftEnabled && draftPassword.isBlank()) {
-                    errorText.text = "开启 WebUI 前请先设置访问密码"
-                    errorText.visibility = View.VISIBLE
-                    return@setOnClickListener
-                }
-                errorText.visibility = View.GONE
-                callbacks.onWebUiSave(
-                    WebUiConfig(
-                        enabled = draftEnabled,
-                        port = portNum,
-                        password = draftPassword,
-                        bindAll = draftBindAll,
-                    ),
-                )
-            }
-        }
-        list.addView(
-            saveBtn,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44f)).apply { topMargin = dp(14f) },
-        )
-
         scroll.addView(list, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         addView(root, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         drawer.attach()
+        suppressAutoSave = false
+        applyValidationUi()
     }
 
     private data class StatusStyle(
@@ -237,10 +309,9 @@ class WebUiScreen(
             running -> buildString {
                 append("监听地址：${status.bindHost ?: "-"}:${status.port}")
                 append("\n访问地址：${status.accessUrl ?: "-"}")
-                append("\n接口文档：${status.accessUrl ?: "-"}/docs")
             }
             failed -> "启动失败：${status.error}\n$ipHint"
-            else -> "$ipHint\n开启并保存后，可在局域网内的电脑浏览器访问"
+            else -> "$ipHint\n开启后可在局域网内的电脑浏览器访问"
         }
         card.addView(
             Ui.tv(hostContext, detail, 12f, if (running || failed) Ui.TEXT else Ui.TEXT_SECONDARY).apply {
@@ -278,15 +349,16 @@ class WebUiScreen(
             },
         )
         row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        val toggle = Switch(hostContext).apply {
-            isChecked = draftEnabled
-            // 关闭时滑块为灰色，开启后使用主题色
-            thumbTintList = ColorStateList.valueOf(if (draftEnabled) Ui.ACCENT else Ui.TEXT_MUTED)
-            trackTintList = ColorStateList.valueOf(if (draftEnabled) Ui.ACCENT_BORDER else Ui.BORDER)
-            setOnCheckedChangeListener { _, checked ->
-                draftEnabled = checked
-                thumbTintList = ColorStateList.valueOf(if (checked) Ui.ACCENT else Ui.TEXT_MUTED)
-                trackTintList = ColorStateList.valueOf(if (checked) Ui.ACCENT_BORDER else Ui.BORDER)
+        var toggle: SquareSwitchView? = null
+        toggle = SquareSwitchView(hostContext, draftEnabled) { isChecked ->
+            if (isChecked && (!isPortValid() || !isPasswordValid())) {
+                // 配置无效时拒绝开启，保持关闭并高亮异常项
+                draftEnabled = false
+                toggle?.setCheckedSilently(false)
+                applyValidationUi()
+            } else {
+                draftEnabled = isChecked
+                autoSave(immediate = true)
             }
         }
         row.addView(toggle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -320,13 +392,24 @@ class WebUiScreen(
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
                 override fun afterTextChanged(s: Editable?) {
                     draftPort = s?.toString().orEmpty()
+                    if (!suppressAutoSave) {
+                        applyValidationUi()
+                        autoSave()
+                    }
                 }
             })
         }
+        portInput = input
         card.addView(
             input,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44f)).apply { topMargin = dp(8f) },
         )
+        val error = Ui.tv(hostContext, "", 10.5f, Ui.DANGER, bold = true).apply {
+            visibility = View.GONE
+            setPadding(dp(2f), dp(6f), 0, 0)
+        }
+        portError = error
+        card.addView(error)
         card.addView(
             Ui.tv(hostContext, "范围 ${WebUiConfig.MIN_PORT} - ${WebUiConfig.MAX_PORT}，默认 ${WebUiConfig.DEFAULT_PORT}", 10.5f, Ui.TEXT_MUTED).apply {
                 setPadding(0, dp(6f), 0, 0)
@@ -365,9 +448,14 @@ class WebUiScreen(
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
                 override fun afterTextChanged(s: Editable?) {
                     draftPassword = s?.toString().orEmpty()
+                    if (!suppressAutoSave) {
+                        applyValidationUi()
+                        autoSave()
+                    }
                 }
             })
         }
+        passwordWrap = inputWrap
         inputWrap.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
         var passwordVisible = false
         val eyeBtn = ImageView(hostContext).apply {
@@ -397,6 +485,12 @@ class WebUiScreen(
             inputWrap,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44f)).apply { topMargin = dp(8f) },
         )
+        val error = Ui.tv(hostContext, "", 10.5f, Ui.DANGER, bold = true).apply {
+            visibility = View.GONE
+            setPadding(dp(2f), dp(6f), 0, 0)
+        }
+        passwordError = error
+        card.addView(error)
         card.addView(
             Ui.tv(hostContext, "电脑端网页登录和调用接口都需要这个密码", 10.5f, Ui.TEXT_MUTED).apply {
                 setPadding(0, dp(6f), 0, 0)
@@ -423,6 +517,7 @@ class WebUiScreen(
                 if (draftBindAll) {
                     draftBindAll = false
                     rebuild()
+                    autoSave(immediate = true)
                 }
             },
         )
@@ -504,12 +599,13 @@ class WebUiScreen(
     }
 
     private fun showBindAllConfirm() {
-        dismissDialog()
+        dismissDialog(immediate = true)
         val scrim = FrameLayout(hostContext).apply {
             setBackgroundColor(Ui.SCRIM)
             isClickable = true
             setOnClickListener { dismissDialog() }
         }
+        Ui.enableBackdropBlur(scrim)
         val box = LinearLayout(hostContext).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18f), dp(16f), dp(18f), dp(14f))
@@ -544,9 +640,10 @@ class WebUiScreen(
         foot.addView(cancel, LinearLayout.LayoutParams(dp(84f), dp(38f)))
         val confirm = Ui.button(hostContext, "仍要监听", Ui.BtnStyle.DANGER, 13f).apply {
             setOnClickListener {
-                dismissDialog()
+                dismissDialog(immediate = true)
                 draftBindAll = true
                 rebuild()
+                autoSave(immediate = true)
             }
         }
         foot.addView(confirm, LinearLayout.LayoutParams(dp(104f), dp(38f)).apply { leftMargin = dp(8f) })
@@ -556,5 +653,6 @@ class WebUiScreen(
         scrim.addView(box, FrameLayout.LayoutParams(cardW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         confirmDialog = scrim
         addView(scrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        Ui.animateOverlayIn(scrim, box)
     }
 }

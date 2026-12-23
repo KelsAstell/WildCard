@@ -1,12 +1,10 @@
 package wolf.astell.namecard
 
 import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -26,7 +24,7 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 
-/** 首页：名片统计、最近名片、设备信息；右滑打开菜单，下拉回弹进入所有名片 */
+/** 首页：名片统计、最近名片、设备信息；右滑打开菜单，轻下拉刷新，继续下拉进入所有名片 */
 class HomeScreen(
     private val hostContext: Context,
     private val callbacks: Callbacks,
@@ -41,9 +39,9 @@ class HomeScreen(
         fun onHomeOpenWebUi()
         fun onHomeOpenCard(card: CardRecord)
         fun onHomeOpenLink(url: String, appUrl: String? = null)
+        fun onHomeOpenAbout()
+        fun onHomeRefresh()
     }
-
-    private data class InfoRow(val label: String, val value: String, val url: String? = null, val appUrl: String? = null)
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Float): Int = (v * density).toInt()
@@ -58,15 +56,46 @@ class HomeScreen(
 
     private lateinit var drawer: SideDrawer
     private lateinit var scroll: PullToAllScrollView
+    private lateinit var refreshIndicator: TextView
     private var transitioningToAllCards = false
+
+    private val refreshThresholdPx = dp(48f).toFloat()
+    private val allCardsThresholdPx = dp(86f).toFloat()
+    private val maxPullPx = dp(106f).toFloat()
 
     init {
         background = DoodleBackgroundDrawable(hostContext)
-        scroll = PullToAllScrollView(hostContext, dp(78f).toFloat(), dp(102f).toFloat()) {
-            startAllCardsTransition()
-        }
+        scroll = PullToAllScrollView(
+            hostContext,
+            refreshThresholdPx,
+            allCardsThresholdPx,
+            maxPullPx,
+            onPullChanged = { showPullProgress(it) },
+            onRefresh = {
+                showRefreshed()
+                callbacks.onHomeRefresh()
+            },
+            onTriggered = { startAllCardsTransition() },
+            onCancel = { clearPullIndicator() },
+        )
         scroll.addView(content, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        refreshIndicator = TextView(hostContext).apply {
+            gravity = Gravity.CENTER
+            setTextColor(Ui.TEXT_SECONDARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dp(14f), dp(7f), dp(14f), dp(7f))
+            background = Ui.rounded(Ui.SURFACE, dp(14f).toFloat(), dp(1f).toFloat(), Ui.BORDER)
+            elevation = Ui.dp(hostContext, 3f)
+            alpha = 0f
+            isClickable = false
+        }
+        addView(
+            refreshIndicator,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                topMargin = dp(12f)
+            },
+        )
         addView(buildScanButton(), LayoutParams(dp(62f), dp(62f), Gravity.BOTTOM or Gravity.END).apply {
             rightMargin = dp(22f)
             bottomMargin = dp(28f)
@@ -180,50 +209,10 @@ class HomeScreen(
                 gravity = Gravity.CENTER
                 setPadding(dp(8f), dp(6f), dp(8f), dp(8f))
             }
-            pullHint.addView(Ui.tv(hostContext, "⌄  下拉查看全部名片", 10.5f, Ui.TEXT_MUTED))
+            pullHint.addView(Ui.tv(hostContext, "⌄  下拉刷新 · 继续下拉查看全部名片", 10.5f, Ui.TEXT_MUTED))
             content.addView(pullHint, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
 
-        // 开发者与系统信息
-        content.addView(
-            buildInfoCard(
-                "✦",
-                "开发者",
-                listOf(
-                    InfoRow("开发者", "大以巴狼艾斯"),
-                    InfoRow("QQ", "435570123", "https://qm.qq.com/q/ejvsMWUCmQ", "mqqapi://card/show_pslcard?src_type=internal&version=1&uin=435570123&card_type=person&source=qrcode"),
-                    InfoRow("哔哩哔哩", "大以巴狼艾斯", "https://space.bilibili.com/65394319"),
-                    InfoRow("GitHub", "@KelsAstell", "https://github.com/KelsAstell"),
-                    InfoRow("爱发电", "点击前往", "https://ifdian.net/a/xxsrk"),
-                ),
-            ),
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(22f)
-            },
-        )
-        val metrics = resources.displayMetrics
-        content.addView(
-            buildInfoCard(
-                "◎",
-                "系统信息",
-                listOf(
-                    InfoRow("Android 版本", "${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）"),
-                    InfoRow("设备型号", "${Build.MANUFACTURER} ${Build.MODEL}"),
-                    InfoRow("屏幕分辨率", "${metrics.widthPixels} × ${metrics.heightPixels}"),
-                    InfoRow("屏幕密度", "${metrics.densityDpi} dpi"),
-                    InfoRow("相机", if (hasFeature(PackageManager.FEATURE_CAMERA_ANY)) "可用" else "不可用"),
-                    InfoRow("自动对焦", if (hasFeature(PackageManager.FEATURE_CAMERA_AUTOFOCUS)) "支持" else "不支持"),
-                    InfoRow("闪光灯", if (hasFeature(PackageManager.FEATURE_CAMERA_FLASH)) "支持" else "不支持"),
-                    InfoRow("识别引擎", "OpenCV 4.12.0"),
-                    InfoRow("二维码", "ZXing 3.5.3"),
-                ),
-            ),
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(12f)
-            },
-        )
-
-        
     }
 
     private fun buildCountdownCard(): View {
@@ -347,6 +336,21 @@ class HomeScreen(
             },
         )
         hero.addView(inner, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        val aboutBtn = Ui.tv(hostContext, "关于", 11.5f, Color.WHITE, bold = true).apply {
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
+            background = Ui.ripple(Ui.rounded(0x33FFFFFF, dp(14f).toFloat(), dp(1f).toFloat(), 0x66FFFFFF))
+            isClickable = true
+            setOnClickListener { callbacks.onHomeOpenAbout() }
+        }
+        hero.addView(
+            aboutBtn,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+                topMargin = dp(14f)
+                rightMargin = dp(14f)
+            },
+        )
         return hero
     }
 
@@ -486,82 +490,6 @@ class HomeScreen(
         return tile
     }
 
-    private fun buildInfoCard(icon: String, title: String, rows: List<InfoRow>): View {
-        val card = LinearLayout(hostContext).apply {
-            orientation = LinearLayout.VERTICAL
-            background = Ui.rounded(Ui.SURFACE, dp(18f).toFloat(), dp(1f).toFloat(), Ui.BORDER)
-            clipToOutline = true
-            setPadding(dp(14f), dp(14f), dp(12f), dp(8f))
-        }
-        val head = LinearLayout(hostContext).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val badge = TextView(hostContext).apply {
-            text = icon
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-            setTextColor(Ui.ACCENT)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            background = Ui.rounded(Ui.ACCENT_SOFT, dp(8f).toFloat())
-        }
-        head.addView(badge, LinearLayout.LayoutParams(dp(26f), dp(26f)))
-        head.addView(
-            Ui.tv(hostContext, title, 12.5f, Ui.ACCENT, bold = true, letterSpacing = 0.04f),
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                leftMargin = dp(8f)
-            },
-        )
-        card.addView(head)
-        card.addView(
-            View(hostContext).apply { setBackgroundColor(Ui.BORDER_LIGHT) },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1f)).apply {
-                topMargin = dp(10f)
-                bottomMargin = dp(2f)
-            },
-        )
-        rows.forEachIndexed { index, row ->
-            val rowView = LinearLayout(hostContext).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(4f), dp(11f), dp(4f), dp(11f))
-                if (row.url != null) {
-                    isClickable = true
-                    background = Ui.ripple(Ui.rounded(0x00000000, dp(8f).toFloat()))
-                    setOnClickListener { callbacks.onHomeOpenLink(row.url, row.appUrl) }
-                }
-            }
-            rowView.addView(Ui.tv(hostContext, row.label, 12.5f, Ui.TEXT_SECONDARY))
-            rowView.addView(
-                Ui.tv(hostContext, row.value, 12.5f, if (row.url != null) Ui.ACCENT else Ui.TEXT, bold = row.url != null).apply {
-                    gravity = Gravity.END
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                },
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(12f) },
-            )
-            if (row.url != null) {
-                rowView.addView(
-                    Ui.tv(hostContext, "›", 15f, Ui.TEXT_MUTED),
-                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                        leftMargin = dp(4f)
-                    },
-                )
-            }
-            card.addView(rowView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-            if (index != rows.lastIndex) {
-                card.addView(
-                    View(hostContext).apply { setBackgroundColor(Ui.BORDER_LIGHT) },
-                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1f)).apply {
-                        leftMargin = dp(4f)
-                        rightMargin = dp(4f)
-                    },
-                )
-            }
-        }
-        return card
-    }
-
     private fun buildScanButton(): View = ImageView(hostContext).apply {
         setImageResource(R.drawable.ic_camera)
         setColorFilter(if (Ui.isNight) Ui.ON_ACCENT else Color.WHITE)
@@ -580,6 +508,37 @@ class HomeScreen(
             getLocationInWindow(loc)
             callbacks.onHomeStartScan(loc[0] + width / 2f, loc[1] + height / 2f)
         }
+    }
+
+    private fun showPullProgress(pull: Float) {
+        refreshIndicator.animate().cancel()
+        when {
+            pull <= 0f -> refreshIndicator.alpha = 0f
+            pull < refreshThresholdPx -> {
+                refreshIndicator.text = "↓ 下拉刷新"
+                refreshIndicator.alpha = (pull / refreshThresholdPx).coerceIn(0f, 1f)
+            }
+            pull < allCardsThresholdPx -> {
+                refreshIndicator.text = "松开刷新"
+                refreshIndicator.alpha = 1f
+            }
+            else -> {
+                refreshIndicator.text = "进入名片夹…"
+                refreshIndicator.alpha = 1f
+            }
+        }
+    }
+
+    private fun showRefreshed() {
+        refreshIndicator.animate().cancel()
+        refreshIndicator.text = "✓ 已刷新"
+        refreshIndicator.alpha = 1f
+        refreshIndicator.animate().alpha(0f).setStartDelay(700).setDuration(250).start()
+    }
+
+    private fun clearPullIndicator() {
+        refreshIndicator.animate().cancel()
+        refreshIndicator.animate().alpha(0f).setDuration(150).start()
     }
 
     /** 下拉超过阈值后平滑过渡到所有名片页 */
@@ -602,24 +561,35 @@ class HomeScreen(
     }
 
     // -----------------------------------------------------------------------
-    // 下拉回弹进入所有名片
+    // 下拉回弹：轻下拉刷新，继续下拉进入所有名片
     // -----------------------------------------------------------------------
 
     private class PullToAllScrollView(
         context: Context,
-        private val thresholdPx: Float,
+        private val refreshThresholdPx: Float,
+        private val allCardsThresholdPx: Float,
         private val maxPullPx: Float,
+        private val onPullChanged: (Float) -> Unit,
+        private val onRefresh: () -> Unit,
         private val onTriggered: () -> Unit,
+        private val onCancel: () -> Unit,
     ) : ScrollView(context) {
         private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
         private var downY = 0f
         private var pulling = false
         private var triggered = false
+        private var pullNow = 0f
 
         init {
             isVerticalScrollBarEnabled = false
             isFillViewport = true
             overScrollMode = OVER_SCROLL_NEVER
+        }
+
+        private fun applyPull(pull: Float) {
+            pullNow = pull
+            translationY = pull
+            onPullChanged(pull)
         }
 
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -628,6 +598,7 @@ class HomeScreen(
                     downY = ev.y
                     pulling = false
                     triggered = false
+                    pullNow = 0f
                     return super.dispatchTouchEvent(ev)
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -636,13 +607,13 @@ class HomeScreen(
                         val dy = ev.y - downY
                         if (dy > 0f) {
                             val pull = min(maxPullPx, dy * 0.45f)
-                            translationY = pull
-                            if (pull >= thresholdPx && !triggered) {
+                            applyPull(pull)
+                            if (pull >= allCardsThresholdPx && !triggered) {
                                 triggered = true
                                 onTriggered()
                             }
                         } else {
-                            translationY = 0f
+                            applyPull(0f)
                         }
                         return true
                     }
@@ -655,8 +626,8 @@ class HomeScreen(
                             super.dispatchTouchEvent(cancel)
                             cancel.recycle()
                             val pull = min(maxPullPx, dy * 0.45f)
-                            translationY = pull
-                            if (pull >= thresholdPx) {
+                            applyPull(pull)
+                            if (pull >= allCardsThresholdPx) {
                                 triggered = true
                                 onTriggered()
                             }
@@ -670,10 +641,16 @@ class HomeScreen(
                     pulling = false
                     val wasTriggered = triggered
                     triggered = false
-                    if (wasTriggered) return true
+                    if (wasTriggered) {
+                        pullNow = 0f
+                        return true
+                    }
+                    val shouldRefresh = ev.actionMasked == MotionEvent.ACTION_UP && wasPulling && pullNow >= refreshThresholdPx
+                    pullNow = 0f
                     if (translationY != 0f) {
                         animate().translationY(0f).setDuration(220).setInterpolator(OvershootInterpolator(0.9f)).start()
                     }
+                    if (shouldRefresh) onRefresh() else onCancel()
                     if (wasPulling) return true
                     return super.dispatchTouchEvent(ev)
                 }
@@ -681,8 +658,6 @@ class HomeScreen(
             return super.dispatchTouchEvent(ev)
         }
     }
-
-    private fun hasFeature(name: String): Boolean = hostContext.packageManager.hasSystemFeature(name)
 
     @Suppress("DEPRECATION")
     private fun appVersionName(): String = try {

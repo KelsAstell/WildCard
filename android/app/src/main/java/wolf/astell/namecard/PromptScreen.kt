@@ -1,10 +1,13 @@
 package wolf.astell.namecard
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.view.Gravity
 import android.view.View
+import android.view.animation.LinearInterpolator
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -26,6 +29,7 @@ class PromptScreen(
 
     private var frontBitmap: Bitmap? = null
     private var saving = false
+    private var flipAnimator: ValueAnimator? = null
 
     init {
         background = DoodleBackgroundDrawable(hostContext)
@@ -37,7 +41,15 @@ class PromptScreen(
         rebuild()
     }
 
+    override fun onDetachedFromWindow() {
+        flipAnimator?.cancel()
+        flipAnimator = null
+        super.onDetachedFromWindow()
+    }
+
     private fun rebuild() {
+        flipAnimator?.cancel()
+        flipAnimator = null
         removeAllViews()
         val busy = saving
         val root = LinearLayout(hostContext).apply {
@@ -81,54 +93,75 @@ class PromptScreen(
             }
         }
 
-        // 左：正面缩略 + 箭头 + 背面占位卡
+        // 左：名片翻转提示动画（正面 ⇄ 背面，循环播放）
         val visual = LinearLayout(hostContext).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER_VERTICAL or Gravity.CENTER_HORIZONTAL
+        }
+        val cardW = dp(160f)
+        val cardH = dp(98f)
+        val flipCard = FrameLayout(hostContext).apply {
+            cameraDistance = 12000f * density
+            clipChildren = false
         }
         val frontWrap = FrameLayout(hostContext).apply {
-            background = Ui.rounded(Ui.SURFACE, dp(12f).toFloat(), dp(1f).toFloat(), Ui.BORDER)
+            background = Ui.rounded(Ui.SURFACE, dp(13f).toFloat(), dp(1f).toFloat(), Ui.BORDER)
             clipToOutline = true
             setPadding(dp(5f), dp(5f), dp(5f), dp(5f))
+            elevation = Ui.dp(hostContext, 4f)
         }
         frontWrap.addView(ImageView(hostContext).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setImageBitmap(frontBitmap)
-        }, FrameLayout.LayoutParams(dp(150f), dp(95f)))
+        }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         val seal = Ui.tv(hostContext, "✓", 12f, Ui.ON_ACCENT, bold = true).apply {
             gravity = Gravity.CENTER
             background = Ui.rounded(Ui.ACCENT, dp(12f).toFloat())
         }
         frontWrap.addView(seal, FrameLayout.LayoutParams(dp(24f), dp(24f), Gravity.END or Gravity.BOTTOM).apply {
-            bottomMargin = dp(-2f)
-            rightMargin = dp(-2f)
+            bottomMargin = dp(3f)
+            rightMargin = dp(3f)
         })
-        visual.addView(frontWrap)
-
-        val conn = LinearLayout(hostContext).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10f), 0, dp(10f), 0)
-        }
-        conn.addView(View(hostContext).apply { setBackgroundColor(Ui.BORDER) }, LinearLayout.LayoutParams(dp(10f), dp(1f)))
-        conn.addView(Ui.tv(hostContext, "→", 18f, Ui.TEXT_SECONDARY, bold = true), LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            leftMargin = dp(4f)
-            rightMargin = dp(4f)
-        })
-        conn.addView(View(hostContext).apply { setBackgroundColor(Ui.BORDER) }, LinearLayout.LayoutParams(dp(10f), dp(1f)))
-        visual.addView(conn)
-
         val backWrap = LinearLayout(hostContext).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            background = Ui.rounded(Ui.SURFACE_ALT, dp(12f).toFloat(), dp(1f).toFloat(), Ui.ACCENT_BORDER)
+            background = Ui.rounded(Ui.SURFACE_ALT, dp(13f).toFloat(), dp(1f).toFloat(), Ui.ACCENT_BORDER)
             setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
+            rotationY = 180f
+            visibility = View.INVISIBLE
         }
-        backWrap.addView(Ui.tv(hostContext, "▣", 22f, Ui.TEXT_MUTED).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        backWrap.addView(Ui.tv(hostContext, "名片背面", 12.5f, Ui.TEXT, bold = true).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        backWrap.addView(Ui.tv(hostContext, "等待扫描", 10.5f, Ui.TEXT_MUTED).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        visual.addView(backWrap, LinearLayout.LayoutParams(dp(120f), dp(95f)))
-        visual.gravity = Gravity.CENTER_VERTICAL
+        backWrap.addView(Ui.tv(hostContext, "▣", 24f, Ui.TEXT_MUTED).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        backWrap.addView(Ui.tv(hostContext, "名片背面", 14f, Ui.TEXT, bold = true).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        backWrap.addView(
+            Ui.tv(hostContext, "等待扫描", 11f, Ui.TEXT_MUTED).apply { gravity = Gravity.CENTER_HORIZONTAL },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3f) },
+        )
+        flipCard.addView(frontWrap, FrameLayout.LayoutParams(cardW, cardH))
+        flipCard.addView(backWrap, FrameLayout.LayoutParams(cardW, cardH))
+        visual.addView(flipCard, LinearLayout.LayoutParams(cardW, cardH))
+
+        // 翻转曲线：缓入缓出，带明显节奏变化而非匀速
+        val flipEase = PathInterpolator(0.45f, 0f, 0.2f, 1f)
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 4200L
+            interpolator = LinearInterpolator()
+            repeatCount = ValueAnimator.INFINITE
+            addUpdateListener { a ->
+                val t = a.animatedFraction
+                val angle = when {
+                    t < 0.22f -> 180f * flipEase.getInterpolation(t / 0.22f)
+                    t < 0.62f -> 180f
+                    t < 0.84f -> 180f + 180f * flipEase.getInterpolation((t - 0.62f) / 0.22f)
+                    else -> 360f
+                }
+                flipCard.rotationY = angle
+                val showBack = angle > 90f && angle < 270f
+                frontWrap.visibility = if (showBack) View.INVISIBLE else View.VISIBLE
+                backWrap.visibility = if (showBack) View.VISIBLE else View.INVISIBLE
+            }
+        }
+        flipAnimator = anim
+        anim.start()
         if (portrait) {
             body.addView(visual, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.CENTER_HORIZONTAL

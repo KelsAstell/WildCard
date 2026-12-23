@@ -46,19 +46,19 @@ object TimelineShareRenderer {
 
         val headerW = W - MARGIN * 2
         val headerInnerW = headerW - HEADER_PAD * 2
-        val label = textLayout("WILDCARD · 联系人时间线", 28f, Ui.ACCENT, true, headerInnerW)
+        val label = textLayout("WILDCARD · 斯宝名片", 28f, Ui.ACCENT, true, headerInnerW)
         val name = textLayout(contact.name.ifBlank { "未命名联系人" }, 64f, Ui.TEXT, true, headerInnerW)
         val metaText = buildString {
             append("状态：${contact.status}")
-            append(" · ${contactCards.size} 个名片版本")
+            append(" · ${contactCards.size} 张名片")
             append(" · ${links.size} 条联系方式")
         }
         val meta = textLayout(metaText, 30f, Ui.TEXT_SECONDARY, false, headerInnerW)
         val friend = friendDate?.let {
-            textLayout("扩列成为好友：${ContactAggregator.formatDateCN(it)}", 30f, Ui.TEXT_SECONDARY, false, headerInnerW)
+            textLayout("于 ${ContactAggregator.formatDateCN(it)} 成为好友", 30f, Ui.TEXT_SECONDARY, false, headerInnerW)
         }
         val linksTitle = if (links.isNotEmpty()) {
-            textLayout("联系方式 · 去重后 ${links.size} 条", 26f, Ui.ACCENT, true, headerInnerW)
+            textLayout("联系方式", 26f, Ui.ACCENT, true, headerInnerW)
         } else null
         val linkLayouts = links.map { textLayout("${it.category}  ${it.url}", 26f, Ui.TEXT, false, headerInnerW) }
 
@@ -278,6 +278,6 @@ object TimelineShareRenderer {
             .replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
             .take(24)
         val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.CHINA).format(Date(timestamp))
-        return "WildCard时间线-$safe-$stamp.png"
+        return "WildCard | 斯宝名片 - $safe-$stamp.png"
     }
 }

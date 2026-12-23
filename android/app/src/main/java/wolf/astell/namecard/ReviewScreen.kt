@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PointF
@@ -49,6 +50,8 @@ class ReviewScreen(
         fun onReviewClose()
         fun onReviewNotify(message: String, isError: Boolean)
         fun onReviewAttachLinkMatch()
+        fun onReviewManualQrPick(normX: Float, normY: Float)
+        fun onReviewManualQrRegion(normLeft: Float, normTop: Float, normRight: Float, normBottom: Float)
     }
 
     private val density = resources.displayMetrics.density
@@ -64,6 +67,8 @@ class ReviewScreen(
     private var editingIndex = -1
     private var similar: LinkMatch? = null
     private var similarDismissedKey: String? = null
+    private var compareOverlay: View? = null
+    private var preciseQrMode = false
 
     init {
         background = DoodleBackgroundDrawable(hostContext)
@@ -74,6 +79,8 @@ class ReviewScreen(
             adjustConsumed = false
             editingIndex = -1
         }
+        val hitCountChanged = newResult.qrHits.size != (result?.qrHits?.size ?: 0)
+        if (hitCountChanged) preciseQrMode = false
         result = newResult
         side = newSide
         frontResult = newFront
@@ -95,7 +102,13 @@ class ReviewScreen(
 
     private fun dismissSimilar() {
         similar?.let { similarDismissedKey = it.key }
-        rebuild()
+        val overlay = compareOverlay
+        compareOverlay = null
+        if (overlay != null && overlay.parent === this) {
+            Ui.animateOverlayOut(overlay) { if (overlay.parent === this) removeView(overlay) }
+        } else {
+            rebuild()
+        }
     }
 
     /** 设备方向变化时重建主视图，切换横/竖屏布局；调整四角子页自身可自适应，不打断拖动 */
@@ -104,6 +117,7 @@ class ReviewScreen(
     }
 
     private fun rebuild() {
+        compareOverlay = null
         removeAllViews()
         val r = result ?: return
         if (adjusting) {
@@ -130,11 +144,16 @@ class ReviewScreen(
         addView(buildMain(r), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         val match = similar
         if (match != null && similarDismissedKey != match.key) {
-            addView(buildCompareOverlay(match), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            val overlay = buildCompareOverlay(match)
+            compareOverlay = overlay
+            addView(overlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            Ui.animateOverlayIn(overlay)
         }
         val editIdx = editingIndex
         if (editIdx >= 0 && editIdx < r.qrHits.size) {
-            addView(buildLinkEditOverlay(editIdx, r.qrHits[editIdx]), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            val overlay = buildLinkEditOverlay(editIdx, r.qrHits[editIdx])
+            addView(overlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            Ui.animateOverlayIn(overlay)
         }
     }
 
@@ -285,6 +304,19 @@ class ReviewScreen(
                 rebuild()
             }
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32f)).apply { bottomMargin = dp(5f) })
+        tools.addView(Ui.button(hostContext, "⌖  精确框选二维码", Ui.BtnStyle.CHIP, 12.5f).apply {
+            if (preciseQrMode) {
+                setTextColor(Ui.ACCENT)
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                background = Ui.ripple(
+                    Ui.rounded(Ui.ACCENT_SOFT, dp(13f).toFloat(), dp(1f).toFloat(), Ui.ACCENT_BORDER),
+                )
+            }
+            setOnClickListener {
+                preciseQrMode = !preciseQrMode
+                rebuild()
+            }
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32f)).apply { bottomMargin = dp(5f) })
         tools.addView(Ui.button(hostContext, "↺  " + (if (side == Side.FRONT) "重新拍摄" else "重拍背面"), Ui.BtnStyle.CHIP, 12.5f).apply {
             setOnClickListener { callbacks.onReviewRetake() }
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32f)))
@@ -322,16 +354,29 @@ class ReviewScreen(
             setImageBitmap(display)
         }
         stage.addView(img, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        if (r.qrHits.isNotEmpty()) {
-            val qrOverlay = QrBoxOverlay(hostContext).apply {
-                setHits(r.qrHits, display.width, display.height)
-                onHitClick = { index ->
-                    editingIndex = index
-                    rebuild()
-                }
+        val qrOverlay = QrBoxOverlay(hostContext).apply {
+            setHits(r.qrHits, display.width, display.height)
+            preciseMode = preciseQrMode
+            onHitClick = { index ->
+                editingIndex = index
+                rebuild()
             }
-            stage.addView(qrOverlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            onManualPick = { sx, sy ->
+                callbacks.onReviewManualQrPick(
+                    sx / display.width.coerceAtLeast(1),
+                    sy / display.height.coerceAtLeast(1),
+                )
+            }
+            onRegionPick = { l, t, rr, b ->
+                callbacks.onReviewManualQrRegion(
+                    l / display.width.coerceAtLeast(1),
+                    t / display.height.coerceAtLeast(1),
+                    rr / display.width.coerceAtLeast(1),
+                    b / display.height.coerceAtLeast(1),
+                )
+            }
         }
+        stage.addView(qrOverlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         if (side == Side.BACK && frontResult != null) {
             val mini = FrameLayout(hostContext).apply {
                 background = Ui.rounded(Ui.IMAGE_BADGE_BG, dp(10f).toFloat(), dp(1f).toFloat(), 0x33FFFFFF)
@@ -388,6 +433,7 @@ class ReviewScreen(
             isClickable = true
             setOnClickListener { }
         }
+        Ui.enableBackdropBlur(scrim)
         val card = LinearLayout(hostContext).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18f), dp(14f), dp(18f), dp(14f))
@@ -481,15 +527,13 @@ class ReviewScreen(
         dismissDialog = {
             hideKeyboard()
             editingIndex = -1
-            rebuild()
+            Ui.animateOverlayOut(scrim) { if (scrim.parent === this) removeView(scrim) }
         }
 
         val cardW = min(dp(600f), resources.displayMetrics.widthPixels - dp(32f))
         scrim.addView(
             card,
-            FrameLayout.LayoutParams(cardW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-                topMargin = dp(12f)
-            },
+            FrameLayout.LayoutParams(cardW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
         )
         input.requestFocus()
         input.postDelayed({
@@ -518,6 +562,7 @@ class ReviewScreen(
             isClickable = true
             setOnClickListener { }
         }
+        Ui.enableBackdropBlur(scrim)
         val card = LinearLayout(hostContext).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18f), dp(14f), dp(18f), dp(14f))
@@ -673,7 +718,26 @@ private class QrBoxOverlay(context: Context) : View(context) {
     private var offsetX = 0f
     private var offsetY = 0f
     private var pressedIndex = -1
+    private var pendingPick: PointF? = null
+    private var pendingRect: RectF? = null
+    private var dragStart: PointF? = null
+    private var dragCurrent: PointF? = null
+    var preciseMode = false
     var onHitClick: ((Int) -> Unit)? = null
+    var onManualPick: ((Float, Float) -> Unit)? = null
+    var onRegionPick: ((Float, Float, Float, Float) -> Unit)? = null
+
+    private val pendingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Ui.ACCENT
+        pathEffect = DashPathEffect(floatArrayOf(6f * density, 5f * density), 0f)
+    }
+    private val pendingFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Ui.ACCENT_SOFT
+    }
+    private val pendingRectF = RectF()
+    private val dragRectF = RectF()
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -702,6 +766,10 @@ private class QrBoxOverlay(context: Context) : View(context) {
         bitmapW = w
         bitmapH = h
         pressedIndex = -1
+        pendingPick = null
+        pendingRect = null
+        dragStart = null
+        dragCurrent = null
         invalidate()
     }
 
@@ -721,9 +789,30 @@ private class QrBoxOverlay(context: Context) : View(context) {
         )
     }
 
+    private fun insideImage(x: Float, y: Float): Boolean {
+        val right = offsetX + bitmapW * scale
+        val bottom = offsetY + bitmapH * scale
+        return x >= offsetX && x <= right && y >= offsetY && y <= bottom
+    }
+
+    private fun toBitmapX(x: Float): Float = ((x - offsetX) / scale).coerceIn(0f, bitmapW.toFloat())
+    private fun toBitmapY(y: Float): Float = ((y - offsetY) / scale).coerceIn(0f, bitmapH.toFloat())
+
+    private fun drawSelectionRect(canvas: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        dragRectF.set(
+            offsetX + l * scale,
+            offsetY + t * scale,
+            offsetX + r * scale,
+            offsetY + b * scale,
+        )
+        canvas.drawRect(dragRectF, pendingFillPaint)
+        pendingPaint.strokeWidth = 2f * density
+        canvas.drawRect(dragRectF, pendingPaint)
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (hits.isEmpty()) return
+        if (hits.isEmpty() && pendingPick == null && pendingRect == null && dragStart == null) return
         computeFit()
         if (scale <= 0f) return
         for ((i, hit) in hits.withIndex()) {
@@ -758,36 +847,112 @@ private class QrBoxOverlay(context: Context) : View(context) {
             val baseline = labelRect.centerY() - (labelTextPaint.descent() + labelTextPaint.ascent()) / 2f
             canvas.drawText(label, textX, baseline, labelTextPaint)
         }
+        pendingPick?.let { p ->
+            val vx = offsetX + p.x * scale
+            val vy = offsetY + p.y * scale
+            val r = 18f * density
+            pendingPaint.strokeWidth = 2f * density
+            canvas.drawCircle(vx, vy, r, pendingPaint)
+            canvas.drawLine(vx - r - 4f * density, vy, vx - 6f * density, vy, pendingPaint)
+            canvas.drawLine(vx + 6f * density, vy, vx + r + 4f * density, vy, pendingPaint)
+            canvas.drawLine(vx, vy - r - 4f * density, vx, vy - 6f * density, pendingPaint)
+            canvas.drawLine(vx, vy + 6f * density, vx, vy + r + 4f * density, pendingPaint)
+        }
+        pendingRect?.let { r -> drawSelectionRect(canvas, r.left, r.top, r.right, r.bottom) }
+        val ds = dragStart
+        val dc = dragCurrent
+        if (pressedIndex == -2 && ds != null && dc != null) {
+            dragRectF.set(
+                min(ds.x, dc.x),
+                min(ds.y, dc.y),
+                max(ds.x, dc.x),
+                max(ds.y, dc.y),
+            )
+            canvas.drawRect(dragRectF, pendingFillPaint)
+            pendingPaint.strokeWidth = 2f * density
+            canvas.drawRect(dragRectF, pendingPaint)
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (hits.isEmpty()) return false
         computeFit()
         if (scale <= 0f) return false
         val slop = 10f * density
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                val idx = hitIndexAt(event.x, event.y, slop)
-                if (idx < 0) return false
-                pressedIndex = idx
+                if (!preciseMode) {
+                    val idx = hitIndexAt(event.x, event.y, slop)
+                    if (idx >= 0) {
+                        pressedIndex = idx
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        invalidate()
+                        return true
+                    }
+                }
+                if (!insideImage(event.x, event.y)) return false
+                pressedIndex = -2
+                pendingPick = null
+                pendingRect = null
+                dragStart = PointF(event.x, event.y)
+                dragCurrent = PointF(event.x, event.y)
                 parent?.requestDisallowInterceptTouchEvent(true)
                 invalidate()
                 return true
             }
-            MotionEvent.ACTION_MOVE -> return pressedIndex >= 0
+            MotionEvent.ACTION_MOVE -> {
+                if (pressedIndex == -2) {
+                    dragCurrent?.set(event.x, event.y)
+                    invalidate()
+                    return true
+                }
+                return pressedIndex != -1
+            }
             MotionEvent.ACTION_UP -> {
                 val idx = pressedIndex
                 pressedIndex = -1
+                if (idx == -2) {
+                    val start = dragStart
+                    val endX = event.x
+                    val endY = event.y
+                    dragStart = null
+                    dragCurrent = null
+                    if (start != null) {
+                        val dx = abs(start.x - endX)
+                        val dy = abs(start.y - endY)
+                        if (preciseMode && (dx > 14f * density || dy > 14f * density)) {
+                            val l = toBitmapX(min(start.x, endX))
+                            val t = toBitmapY(min(start.y, endY))
+                            val r = toBitmapX(max(start.x, endX))
+                            val b = toBitmapY(max(start.y, endY))
+                            pendingRect = RectF(l, t, r, b)
+                            invalidate()
+                            performClick()
+                            onRegionPick?.invoke(l, t, r, b)
+                        } else {
+                            val sx = toBitmapX(endX)
+                            val sy = toBitmapY(endY)
+                            pendingPick = PointF(sx, sy)
+                            invalidate()
+                            performClick()
+                            onManualPick?.invoke(sx, sy)
+                        }
+                    } else {
+                        invalidate()
+                    }
+                    return true
+                }
                 invalidate()
                 if (idx >= 0 && hitIndexAt(event.x, event.y, slop) == idx) {
                     performClick()
                     onHitClick?.invoke(idx)
                 }
-                return idx >= 0
+                return idx != -1
             }
             MotionEvent.ACTION_CANCEL -> {
-                val had = pressedIndex >= 0
+                val had = pressedIndex != -1
                 pressedIndex = -1
+                dragStart = null
+                dragCurrent = null
                 invalidate()
                 return had
             }

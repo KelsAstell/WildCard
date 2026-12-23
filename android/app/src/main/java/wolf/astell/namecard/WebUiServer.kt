@@ -1,8 +1,15 @@
 package wolf.astell.namecard
 
+import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.BatteryManager
+import android.os.Build
+import android.os.StatFs
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import org.json.JSONArray
@@ -272,12 +279,20 @@ class WebUiServer(
                     sendAsset(output, "webui/app.js", "application/javascript; charset=utf-8")
                     return
                 }
+                "/motion.js" -> {
+                    sendAsset(output, "webui/motion.js", "application/javascript; charset=utf-8")
+                    return
+                }
                 "/docs", "/docs.html" -> {
                     sendAsset(output, "webui/docs.html", "text/html; charset=utf-8")
                     return
                 }
                 "/logo.png", "/favicon.ico" -> {
                     sendAsset(output, "webui/logo.png", "image/png")
+                    return
+                }
+                "/pc_background.png" -> {
+                    sendAsset(output, "webui/pc_background.png", "image/png")
                     return
                 }
             }
@@ -313,7 +328,76 @@ class WebUiServer(
         when (segs[0]) {
             "contacts" -> routeContactsApi(req, output, segs)
             "cards" -> routeCardsApi(req, output, segs)
+            "device" -> {
+                if (req.method != "GET" || segs.size != 1) throw HttpError(405, "请求方法不支持")
+                sendJson(output, 200, deviceJson())
+            }
             else -> throw HttpError(404, "接口不存在")
+        }
+    }
+
+    private fun deviceJson(): JSONObject {
+        val batteryManager = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val batteryLevel = batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+        val batteryIntent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val batteryStatus = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = batteryStatus == BatteryManager.BATTERY_STATUS_CHARGING ||
+            batteryStatus == BatteryManager.BATTERY_STATUS_FULL
+
+        val storageStat = runCatching { StatFs(context.filesDir.absolutePath) }.getOrNull()
+        val storageTotal = storageStat?.let { it.blockCountLong * it.blockSizeLong } ?: 0L
+        val storageFree = storageStat?.let { it.availableBlocksLong * it.blockSizeLong } ?: 0L
+
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        runCatching { activityManager?.getMemoryInfo(memInfo) }
+        val ramTotal = memInfo.totalMem
+        val ramAvail = memInfo.availMem
+
+        val appVersion = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull() ?: "1.0"
+
+        val st = status()
+        val battery = JSONObject().apply {
+            put("level", batteryLevel)
+            put("charging", charging)
+        }
+        val storage = JSONObject().apply {
+            put("total", storageTotal)
+            put("free", storageFree)
+            put("used", (storageTotal - storageFree).coerceAtLeast(0L))
+        }
+        val ram = JSONObject().apply {
+            put("total", ramTotal)
+            put("available", ramAvail)
+            put("used", (ramTotal - ramAvail).coerceAtLeast(0L))
+        }
+        val connection = JSONObject().apply {
+            put("running", st.running)
+            put("url", st.accessUrl ?: JSONObject.NULL)
+            put("bindHost", st.bindHost ?: JSONObject.NULL)
+            put("port", st.port)
+            put("bindAll", config?.bindAll ?: false)
+        }
+        val system = JSONObject().apply {
+            put("manufacturer", Build.MANUFACTURER)
+            put("model", Build.MODEL)
+            put("device", Build.DEVICE)
+            put("android", Build.VERSION.RELEASE)
+            put("sdk", Build.VERSION.SDK_INT)
+            put("uptimeMs", SystemClock.elapsedRealtime())
+            put("appVersion", appVersion)
+        }
+        return JSONObject().apply {
+            put("battery", battery)
+            put("storage", storage)
+            put("ram", ram)
+            put("connection", connection)
+            put("system", system)
+            put("serverTime", System.currentTimeMillis())
         }
     }
 
@@ -389,6 +473,7 @@ class WebUiServer(
                 val title = body.optString("title", "").trim().ifBlank {
                     if (kind == ContactMilestone.KIND_PHOTO) "纪念图片" else "纪念日"
                 }
+                val story = body.optString("story", "").trim()
                 val imageRaw = body.optString("imageBase64", "").trim()
                 var bmp: Bitmap? = null
                 if (imageRaw.isNotEmpty()) bmp = decodeImage(imageRaw, "纪念图片")
@@ -396,7 +481,7 @@ class WebUiServer(
                     throw HttpError(400, "纪念图片节点需要上传 imageBase64")
                 }
                 val saved = try {
-                    store.addMilestone(contactId, title, date, kind, bmp) ?: throw HttpError(404, "联系人不存在")
+                    store.addMilestone(contactId, title, date, kind, bmp, story) ?: throw HttpError(404, "联系人不存在")
                 } finally {
                     runCatching { bmp?.recycle() }
                 }
@@ -414,7 +499,8 @@ class WebUiServer(
                         val existing = contact.milestones.firstOrNull { it.id == mid } ?: throw HttpError(404, "时间线节点不存在")
                         val title = if (body.has("title")) body.optString("title", "").trim() else existing.title
                         val date = if (body.has("date")) requiredTimestamp(body, "date", "date 必须是毫秒时间戳") else existing.date
-                        val saved = store.updateMilestone(contactId, mid, title, date) ?: throw HttpError(404, "时间线节点不存在")
+                        val story = if (body.has("story")) body.optString("story", "").trim() else null
+                        val saved = store.updateMilestone(contactId, mid, title, date, story) ?: throw HttpError(404, "时间线节点不存在")
                         onDataChanged()
                         sendJson(output, 200, contactDetailJson(saved, store.list()))
                     }
@@ -631,6 +717,7 @@ class WebUiServer(
             put("title", m.title)
             put("date", m.date)
             put("kind", m.kind)
+            put("story", m.story)
             put("imageUrl", imageUrl ?: JSONObject.NULL)
         }
     }
@@ -658,6 +745,7 @@ class WebUiServer(
                 put("date", node.date)
                 put("title", node.title)
                 put("subtitle", node.subtitle)
+                if (node.story.isNotBlank()) put("story", node.story)
                 node.card?.let { put("cardId", it.id) }
                 node.milestone?.let { put("milestoneId", it.id) }
             }

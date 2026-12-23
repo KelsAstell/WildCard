@@ -16,6 +16,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PointF
+import android.graphics.RectF
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
@@ -62,9 +63,9 @@ class MainActivity : Activity() {
         private const val COUNTDOWN_SCHEME = "mqqapi://trooprobot/show_card?uin=3889014775&robot_appid=102097712&biz_type=0&external_share=1"
     }
 
-    private enum class Stage { HOME, SCANNER, REVIEW, PROMPT, SETTINGS, ALL_CARDS, CONTACTS, TRANSFER, WEBUI }
+    private enum class Stage { HOME, SCANNER, REVIEW, PROMPT, SETTINGS, ALL_CARDS, CONTACTS, TRANSFER, WEBUI, ABOUT }
 
-    private data class PendingContactPhoto(val contactId: String, val title: String, val date: Long)
+    private data class PendingContactPhoto(val contactId: String, val title: String, val date: Long, val story: String)
 
     private lateinit var root: FrameLayout
     private lateinit var store: CardStore
@@ -80,6 +81,7 @@ class MainActivity : Activity() {
     private var screenView: View? = null
 
     private var stage = Stage.HOME
+    private var lastOrientation = Configuration.ORIENTATION_UNDEFINED
     private var homeScreen: HomeScreen? = null
     private var scannerScreen: ScannerScreen? = null
     private var reviewScreen: ReviewScreen? = null
@@ -89,6 +91,7 @@ class MainActivity : Activity() {
     private var contactsScreen: ContactsScreen? = null
     private var transferScreen: TransferScreen? = null
     private var webUiScreen: WebUiScreen? = null
+    private var aboutScreen: AboutScreen? = null
     private var contactOverlay: ContactDetailOverlay? = null
     private var contactOverlayId: String? = null
     private var pendingContactPhoto: PendingContactPhoto? = null
@@ -137,6 +140,7 @@ class MainActivity : Activity() {
         customEventTags = settingsStore.loadEventTags()
         Ui.themeMode = settings.theme
         Ui.applyTheme(resources.configuration)
+        lastOrientation = resources.configuration.orientation
         applyOrientation(settings.followSystemRotation)
         if (!OpenCVLoader.initLocal()) {
             Log.e(TAG, "OpenCV initLocal failed")
@@ -146,6 +150,7 @@ class MainActivity : Activity() {
         webUiConfig = webUiConfigStore.load()
         webUiServer = WebUiServer(applicationContext, store) { handleWebUiDataChanged() }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyHighRefreshRate()
 
         root = FrameLayout(this).apply { setBackgroundColor(Ui.BG) }
         setContentView(root)
@@ -220,6 +225,8 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        val orientationChanged = newConfig.orientation != lastOrientation
+        lastOrientation = newConfig.orientation
         // 跟随系统明暗主题切换：按新色板重建当前界面
         if (Ui.applyTheme(newConfig)) {
             rebuildForTheme()
@@ -227,13 +234,13 @@ class MainActivity : Activity() {
             return
         }
         applyImmersive()
-        // 窗口跟随设备方向旋转后，按新宽高重建/自适应各页面布局
+        // 仅在方向确实变化时重建对应页面，避免同方向配置回调造成画面抽动
         when (stage) {
             Stage.HOME -> refreshHomeView()
-            Stage.REVIEW -> reviewScreen?.onOrientationChanged()
-            Stage.PROMPT -> frontResult?.let { promptScreen?.setData(it, saving) }
-            Stage.SETTINGS -> settingsScreen?.onOrientationChanged()
-            Stage.WEBUI -> webUiScreen?.onOrientationChanged()
+            Stage.REVIEW -> if (orientationChanged) reviewScreen?.onOrientationChanged()
+            Stage.PROMPT -> if (orientationChanged) frontResult?.let { promptScreen?.setData(it, saving) }
+            Stage.SETTINGS -> if (orientationChanged) settingsScreen?.onOrientationChanged()
+            Stage.WEBUI -> if (orientationChanged) webUiScreen?.onOrientationChanged()
             else -> Unit
         }
         updateNicknameDialogWidth()
@@ -276,9 +283,33 @@ class MainActivity : Activity() {
                 webUiScreen = null
                 showWebUi()
             }
+            Stage.ABOUT -> {
+                aboutScreen = null
+                showAbout()
+            }
         }
         if (reopenContactId != null) openContactById(reopenContactId)
         if (reopenCard != null) openViewer(reopenCard)
+    }
+
+    /** 启动时向系统请求屏幕支持的最高刷新率，让滚动与过渡动画更顺滑 */
+    @Suppress("DEPRECATION")
+    private fun applyHighRefreshRate() {
+        try {
+            val d = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay) ?: return
+            val modes = d.supportedModes ?: return
+            val current = d.mode
+            val candidates = modes.filter {
+                it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight
+            }.ifEmpty { modes.toList() }
+            val best = candidates.maxByOrNull { it.refreshRate } ?: return
+            val lp = window.attributes
+            if (lp.preferredRefreshRate != best.refreshRate) {
+                lp.preferredRefreshRate = best.refreshRate
+                window.attributes = lp
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun applyImmersive() {
@@ -375,6 +406,7 @@ class MainActivity : Activity() {
         contactsScreen = null
         transferScreen = null
         webUiScreen = null
+        aboutScreen = null
         enhanceToken++
         pendingSaveContactId = null
         clearLinkMatch()
@@ -423,9 +455,36 @@ class MainActivity : Activity() {
             override fun onHomeOpenLink(url: String, appUrl: String?) {
                 openExternalLink(url, appUrl)
             }
+
+            override fun onHomeOpenAbout() {
+                showAbout()
+            }
+
+            override fun onHomeRefresh() {
+                loadCards()
+            }
         })
         homeScreen = screen
         screen.setCards(cards.toList(), highlightId)
+        setScreen(screen)
+        applyImmersive()
+    }
+
+    private fun showAbout() {
+        clearScanState()
+        closeViewer()
+        closeContactOverlay()
+        stage = Stage.ABOUT
+        val screen = AboutScreen(this, object : AboutScreen.Callbacks {
+            override fun onAboutBack() {
+                showHome()
+            }
+
+            override fun onAboutOpenLink(url: String, appUrl: String?) {
+                openExternalLink(url, appUrl)
+            }
+        })
+        aboutScreen = screen
         setScreen(screen)
         applyImmersive()
     }
@@ -691,6 +750,7 @@ class MainActivity : Activity() {
     }
 
     private fun saveWebUiConfig(config: WebUiConfig) {
+        val previous = webUiConfig
         webUiConfigStore.save(config)
         webUiConfig = config
         worker.execute {
@@ -700,9 +760,10 @@ class MainActivity : Activity() {
                 webUiStatus = st
                 webUiScreen?.setState(config, st, lanIp)
                 when {
-                    config.enabled && st.running -> notify("WebUI 已开启：${st.accessUrl}")
                     config.enabled && !st.running -> notify(st.error ?: "WebUI 启动失败", true)
-                    else -> notify("WebUI 已关闭")
+                    !previous.enabled && config.enabled && st.running -> notify("WebUI 已开启：${st.accessUrl}")
+                    previous.enabled && !config.enabled -> notify("WebUI 已关闭")
+                    config.enabled && st.running && previous.port != config.port -> notify("WebUI 端口已更新：${st.accessUrl}")
                 }
             }
         }
@@ -727,9 +788,10 @@ class MainActivity : Activity() {
     }
 
     private fun closeContactOverlay() {
-        contactOverlay?.let { root.removeView(it) }
+        val overlay = contactOverlay ?: return
         contactOverlay = null
         contactOverlayId = null
+        Ui.animateOverlayOut(overlay, overlay.getChildAt(0)) { root.removeView(overlay) }
     }
 
     /** 联系人数据变化后刷新联系人列表与已打开的联系人详情浮层 */
@@ -768,10 +830,10 @@ class MainActivity : Activity() {
                 openViewer(card)
             }
 
-            override fun onContactAddAnniversary(contactId: String, title: String, date: Long) {
+            override fun onContactAddAnniversary(contactId: String, title: String, date: Long, story: String) {
                 worker.execute {
                     try {
-                        val saved = store.addMilestone(contactId, title, date, ContactMilestone.KIND_ANNIVERSARY)
+                        val saved = store.addMilestone(contactId, title, date, ContactMilestone.KIND_ANNIVERSARY, story = story)
                         mainHandler.post {
                             if (saved == null) {
                                 notify("联系人不存在或已被删除", true)
@@ -787,8 +849,8 @@ class MainActivity : Activity() {
                 }
             }
 
-            override fun onContactAddPhoto(contactId: String, title: String, date: Long) {
-                pendingContactPhoto = PendingContactPhoto(contactId, title, date)
+            override fun onContactAddPhoto(contactId: String, title: String, date: Long, story: String) {
+                pendingContactPhoto = PendingContactPhoto(contactId, title, date, story)
                 val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "image/*"
@@ -798,6 +860,25 @@ class MainActivity : Activity() {
                 } catch (e: Exception) {
                     pendingContactPhoto = null
                     notify("无法打开相册", true)
+                }
+            }
+
+            override fun onContactEditMilestone(contactId: String, milestoneId: String, title: String, date: Long, story: String) {
+                worker.execute {
+                    try {
+                        val saved = store.updateMilestone(contactId, milestoneId, title, date, story)
+                        mainHandler.post {
+                            if (saved == null) {
+                                notify("节点不存在或已被删除", true)
+                            } else {
+                                refreshContactData(contactId)
+                                notify("纪念节点已更新")
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "update milestone failed", e)
+                        mainHandler.post { notify("保存失败，请重试", true) }
+                    }
                 }
             }
 
@@ -876,6 +957,7 @@ class MainActivity : Activity() {
         })
         contactOverlay = overlay
         root.addView(overlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        Ui.animateOverlayIn(overlay, overlay.getChildAt(0))
         root.removeView(toastView)
         root.addView(toastView)
     }
@@ -1164,7 +1246,25 @@ class MainActivity : Activity() {
         promptScreen = null
         val screen = reviewScreen ?: ReviewScreen(this, object : ReviewScreen.Callbacks {
             override fun onReviewRotate() {
-                val rotate = { prev: ScanResult? -> prev?.copy(rotation = (prev.rotation + 90) % 360, qrHits = emptyList(), qrChecked = false) }
+                val rotate = { prev: ScanResult? ->
+                    prev?.let { r ->
+                        val oldRotation = ((r.rotation % 360) + 360) % 360
+                        val oldW = if (oldRotation % 180 == 0) r.raw.width.toFloat() else r.raw.height.toFloat()
+                        val oldH = if (oldRotation % 180 == 0) r.raw.height.toFloat() else r.raw.width.toFloat()
+                        val newW = oldH
+                        val newH = oldW
+                        // 顺时针旋转 90° 后同步换算已有二维码框（含手动补识别结果）
+                        val movedHits = r.qrHits.map { hit ->
+                            val rc = hit.rect
+                            val l = (oldH - rc.bottom).coerceIn(0f, newW)
+                            val t = rc.left.coerceIn(0f, newH)
+                            val rr = (oldH - rc.top).coerceIn(l, newW)
+                            val b = rc.right.coerceIn(t, newH)
+                            hit.copy(rect = RectF(l, t, maxOf(l + 1f, rr), maxOf(t + 1f, b)))
+                        }
+                        r.copy(rotation = (r.rotation + 90) % 360, qrHits = movedHits)
+                    }
+                }
                 if (scanSide == Side.FRONT) frontResult = rotate(frontResult) else backResult = rotate(backResult)
                 refreshReview()
             }
@@ -1222,6 +1322,14 @@ class MainActivity : Activity() {
 
             override fun onReviewNotify(message: String, isError: Boolean) {
                 notify(message, isError)
+            }
+
+            override fun onReviewManualQrPick(normX: Float, normY: Float) {
+                manualQrDetect(normX, normY)
+            }
+
+            override fun onReviewManualQrRegion(normLeft: Float, normTop: Float, normRight: Float, normBottom: Float) {
+                manualQrDetectRegion(normLeft, normTop, normRight, normBottom)
             }
 
             override fun onReviewAttachLinkMatch() {
@@ -1299,6 +1407,60 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 用户在确认页手动点选二维码位置后，在后台裁剪该区域重试识别并补上标记 */
+    private fun manualQrDetect(normX: Float, normY: Float) {
+        manualQrDetectInternal { bitmap ->
+            QrLinks.detectLinkNear(bitmap, normX, normY)
+        }
+    }
+
+    /** 用户在精确框选模式下拖选二维码区域后重试识别并补上标记 */
+    private fun manualQrDetectRegion(normLeft: Float, normTop: Float, normRight: Float, normBottom: Float) {
+        manualQrDetectInternal { bitmap ->
+            QrLinks.detectLinkInRect(bitmap, normLeft, normTop, normRight, normBottom)
+        }
+    }
+
+    private fun manualQrDetectInternal(block: (Bitmap) -> QrHit?) {
+        val active = activeResult() ?: return
+        val side = scanSide
+        val token = ++qrHitsToken
+        val rawSource = Vision.rotateBitmap(active.raw, active.rotation)
+        val enhancedSource = Vision.rotateBitmap(active.enhanced, active.rotation)
+        worker.execute {
+            var hit: QrHit? = null
+            try {
+                hit = block(rawSource) ?: block(enhancedSource)
+            } catch (e: Exception) {
+                Log.w(TAG, "manual qr detect failed", e)
+            } finally {
+                if (rawSource !== active.raw) runCatching { rawSource.recycle() }
+                if (enhancedSource !== active.enhanced && enhancedSource !== rawSource) {
+                    runCatching { enhancedSource.recycle() }
+                }
+            }
+            mainHandler.post {
+                if (token != qrHitsToken || stage != Stage.REVIEW || scanSide != side) return@post
+                val current = activeResult() ?: return@post
+                val found = hit
+                if (found == null) {
+                    notify("该位置没有识别到二维码，请靠近二维码中心或精确框选后再试", true)
+                    return@post
+                }
+                val foundKey = QrLinkIndex.linkKey(found.link.url)
+                if (current.qrHits.any { QrLinkIndex.linkKey(it.link.url) == foundKey }) {
+                    notify("这个二维码已经识别过了")
+                    return@post
+                }
+                val updated = current.copy(qrHits = current.qrHits + found, qrChecked = true)
+                if (side == Side.FRONT) frontResult = updated else backResult = updated
+                reviewScreen?.setData(updated, side, frontResult, false, saving)
+                refreshLinkMatch()
+                notify("已识别：${found.link.category}")
+            }
+        }
+    }
+
     private fun clearLinkMatch() {
         linkMatch = null
         reviewScreen?.setLinkMatch(null)
@@ -1330,7 +1492,11 @@ class MainActivity : Activity() {
         val side = scanSide
         worker.execute {
             try {
-                val rebuilt = buildScanResult(base.scene, corners, side, settings.enhanceStrength).copy(rotation = base.rotation)
+                val rebuilt = buildScanResult(base.scene, corners, side, settings.enhanceStrength).copy(
+                    rotation = base.rotation,
+                    qrHits = base.qrHits,
+                    qrChecked = base.qrChecked,
+                )
                 mainHandler.post {
                     if (side == Side.FRONT) frontResult = rebuilt else backResult = rebuilt
                     refreshReview()
@@ -1432,32 +1598,33 @@ class MainActivity : Activity() {
             isClickable = true
             setOnClickListener { }
         }
+        Ui.enableBackdropBlur(scrim)
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dpi(12f), dpi(8f), dpi(12f), dpi(8f))
+            setPadding(dpi(10f), dpi(7f), dpi(8f), dpi(7f))
             background = Ui.rounded(Ui.SURFACE, dpi(18f).toFloat(), dpi(1f).toFloat(), Ui.BORDER)
             clipToOutline = true
             isClickable = true
         }
-        card.addView(Ui.pill(this, "昵称", Ui.ACCENT, Ui.ACCENT_SOFT, 11f))
         val input = EditText(this).apply {
             hint = "输入昵称"
             setHintTextColor(Ui.TEXT_MUTED)
             setTextColor(Ui.TEXT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER_VERTICAL
+            includeFontPadding = false
             isSingleLine = true
             maxLines = 1
             // 强制关闭横屏输入法全屏提取模式，保证浮层与按钮始终可见可点
             imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             background = Ui.rounded(Ui.SURFACE_ALT, dpi(12f).toFloat(), dpi(1.2f).toFloat(), Ui.BORDER)
-            setPadding(dpi(12f), dpi(8f), dpi(12f), dpi(8f))
+            setPadding(dpi(12f), 0, dpi(12f), 0)
             filters = arrayOf(InputFilter.LengthFilter(24))
         }
-        card.addView(input, LinearLayout.LayoutParams(0, dpi(42f), 1f).apply {
-            leftMargin = dpi(10f)
-            rightMargin = dpi(10f)
+        card.addView(input, LinearLayout.LayoutParams(0, dpi(36f), 1f).apply {
+            rightMargin = dpi(8f)
         })
 
         var dismiss: () -> Unit = {}
@@ -1479,28 +1646,27 @@ class MainActivity : Activity() {
             } else false
         }
         val confirmBtn = Ui.button(this, "✓  建档", Ui.BtnStyle.PRIMARY, 13.5f).apply {
-            setPadding(dpi(10f), dpi(4f), dpi(10f), dpi(4f))
+            setPadding(dpi(10f), 0, dpi(10f), 0)
             setOnClickListener { submit() }
         }
-        card.addView(confirmBtn, LinearLayout.LayoutParams(dpi(92f), dpi(42f)))
+        card.addView(confirmBtn, LinearLayout.LayoutParams(dpi(92f), dpi(36f)))
         val cancelBtn = Ui.button(this, "取消", Ui.BtnStyle.SOFT, 13.5f).apply {
-            setPadding(dpi(10f), dpi(4f), dpi(10f), dpi(4f))
+            setPadding(dpi(10f), 0, dpi(10f), 0)
             setOnClickListener { dismiss() }
         }
-        card.addView(cancelBtn, LinearLayout.LayoutParams(dpi(68f), dpi(42f)).apply { leftMargin = dpi(8f) })
+        card.addView(cancelBtn, LinearLayout.LayoutParams(dpi(68f), dpi(36f)).apply { leftMargin = dpi(8f) })
 
         dismiss = { dismissNicknameDialog() }
 
         val cardW = min(Ui.dpI(this, 580f), resources.displayMetrics.widthPixels - Ui.dpI(this, 32f))
         scrim.addView(
             card,
-            FrameLayout.LayoutParams(cardW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-                topMargin = dpi(12f)
-            },
+            FrameLayout.LayoutParams(cardW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
         )
         nicknameCard = card
         nicknameOverlay = scrim
         root.addView(scrim, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        Ui.animateOverlayIn(scrim, card)
         root.removeView(toastView)
         root.addView(toastView)
         input.requestFocus()
@@ -1517,7 +1683,7 @@ class MainActivity : Activity() {
         val card = nicknameCard ?: return
         val lp = card.layoutParams as? FrameLayout.LayoutParams ?: return
         lp.width = min(Ui.dpI(this, 580f), resources.displayMetrics.widthPixels - Ui.dpI(this, 32f))
-        lp.topMargin = Ui.dpI(this, 12f)
+        lp.gravity = Gravity.CENTER
         card.layoutParams = lp
     }
 
@@ -1531,7 +1697,7 @@ class MainActivity : Activity() {
             if (focus != null) imm.hideSoftInputFromWindow(focus.windowToken, 0)
         } catch (_: Exception) {
         }
-        root.removeView(view)
+        Ui.animateOverlayOut(view) { root.removeView(view) }
     }
 
     // -----------------------------------------------------------------------
@@ -1725,7 +1891,7 @@ class MainActivity : Activity() {
                     return@execute
                 }
                 try {
-                    val saved = store.addMilestone(pending.contactId, pending.title, pending.date, ContactMilestone.KIND_PHOTO, bmp)
+                    val saved = store.addMilestone(pending.contactId, pending.title, pending.date, ContactMilestone.KIND_PHOTO, bmp, pending.story)
                     if (saved == null) {
                         mainHandler.post { notify("联系人不存在或已被删除", true) }
                         return@execute
@@ -1812,16 +1978,18 @@ class MainActivity : Activity() {
     // -----------------------------------------------------------------------
 
     private fun closeEditOverlay() {
-        editOverlay?.let { root.removeView(it) }
+        val overlay = editOverlay ?: return
         editOverlay = null
         editCard = null
+        Ui.animateOverlayOut(overlay, overlay.getChildAt(0)) { root.removeView(overlay) }
     }
 
     private fun closeViewer() {
         closeEditOverlay()
-        viewerOverlay?.let { root.removeView(it) }
+        val overlay = viewerOverlay ?: return
         viewerOverlay = null
         viewerCard = null
+        Ui.animateOverlayOut(overlay, overlay.getChildAt(0)) { root.removeView(overlay) }
     }
 
     private fun refreshCardViews(list: List<CardRecord>) {
@@ -1913,6 +2081,7 @@ class MainActivity : Activity() {
         })
         editOverlay = overlay
         root.addView(overlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        Ui.animateOverlayIn(overlay, overlay.getChildAt(0))
         root.removeView(toastView)
         root.addView(toastView)
     }
@@ -2059,6 +2228,7 @@ class MainActivity : Activity() {
         })
         viewerOverlay = overlay
         root.addView(overlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        Ui.animateOverlayIn(overlay, overlay.getChildAt(0))
         root.removeView(toastView)
         root.addView(toastView)
     }
@@ -2203,6 +2373,7 @@ class MainActivity : Activity() {
             stage == Stage.CONTACTS -> showHome()
             stage == Stage.TRANSFER -> showHome()
             stage == Stage.WEBUI -> showHome()
+            stage == Stage.ABOUT -> showHome()
             stage == Stage.HOME && homeScreen?.dismissDrawer() == true -> Unit
             else -> super.onBackPressed()
         }

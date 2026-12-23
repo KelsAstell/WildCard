@@ -3,13 +3,24 @@ package wolf.astell.namecard
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.RenderEffect
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.TextView
+import java.util.WeakHashMap
 
 /**
  * 统一的配色、尺寸与常用控件工厂。
@@ -108,7 +119,7 @@ object Ui {
         GLASS_BORDER = 0x33111827
         GLASS_TEXT = 0xFF111827.toInt()
 
-        SCRIM = 0xB3000000.toInt()
+        SCRIM = 0x66F0F2F5.toInt()
         OVERLAY_BG = 0xE6F0F2F5.toInt()
         TOAST_BG = 0xCC000000.toInt()
     }
@@ -147,7 +158,7 @@ object Ui {
         GLASS_BORDER = 0x33FFFFFF
         GLASS_TEXT = 0xFFFFFFFF.toInt()
 
-        SCRIM = 0xB3000000.toInt()
+        SCRIM = 0x99060A12.toInt()
         OVERLAY_BG = 0xE6121212.toInt()
         TOAST_BG = 0xCC000000.toInt()
     }
@@ -299,4 +310,233 @@ object Ui {
                 compoundDrawablePadding = dpI(ctx, 4f)
             }
         }
+
+    private val blurCounts = WeakHashMap<View, Int>()
+
+    /**
+     * 浮层/弹窗背景模糊：挂载时给同级视图加 RenderEffect 模糊，卸载时恢复。
+     * Android 12 以下不支持背景模糊，仅保留浅色柔和遮罩。
+     */
+    fun enableBackdropBlur(overlay: View, radiusDp: Float = 8f) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val listener = object : View.OnAttachStateChangeListener {
+            private val blurred = ArrayList<View>()
+            override fun onViewAttachedToWindow(v: View) {
+                val parent = v.parent as? android.view.ViewGroup ?: return
+                val radius = radiusDp * v.resources.displayMetrics.density
+                for (i in 0 until parent.childCount) {
+                    val child = parent.getChildAt(i)
+                    if (child === v) continue
+                    val prev = blurCounts[child] ?: 0
+                    blurCounts[child] = prev + 1
+                    if (prev == 0) {
+                        child.setRenderEffect(
+                            RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP),
+                        )
+                    }
+                    blurred.add(child)
+                }
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                for (child in blurred) {
+                    val prev = blurCounts[child] ?: 0
+                    if (prev <= 1) {
+                        blurCounts.remove(child)
+                        child.setRenderEffect(null)
+                    } else {
+                        blurCounts[child] = prev - 1
+                    }
+                }
+                blurred.clear()
+            }
+        }
+        overlay.addOnAttachStateChangeListener(listener)
+        if (overlay.isAttachedToWindow) listener.onViewAttachedToWindow(overlay)
+    }
+
+    /** 浮层/弹窗打开过渡：自动取第一个子视图作为过渡内容 */
+    fun animateOverlayIn(root: View) {
+        animateOverlayIn(root, (root as? android.view.ViewGroup)?.getChildAt(0))
+    }
+
+    /** 浮层/弹窗关闭过渡：自动取第一个子视图作为过渡内容 */
+    fun animateOverlayOut(root: View, onEnd: () -> Unit) {
+        animateOverlayOut(root, (root as? android.view.ViewGroup)?.getChildAt(0), onEnd)
+    }
+
+    /** 浮层/弹窗打开过渡：遮罩淡入，内容带张力回弹上浮 */
+    fun animateOverlayIn(root: View, content: View?) {
+        val c = content ?: root
+        if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            root.alpha = 1f
+            c.translationY = 0f
+            c.scaleX = 1f
+            c.scaleY = 1f
+            return
+        }
+        root.animate().cancel()
+        content?.animate()?.cancel()
+        root.alpha = 0f
+        root.animate()
+            .alpha(1f)
+            .setDuration(200L)
+            .setInterpolator(DecelerateInterpolator(1.8f))
+            .start()
+        if (content != null) {
+            val d = content.resources.displayMetrics.density
+            content.translationY = 30f * d
+            content.scaleX = 0.90f
+            content.scaleY = 0.90f
+            content.animate()
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(360L)
+                .setInterpolator(OvershootInterpolator(1.15f))
+                .start()
+        }
+    }
+
+    /** 浮层/弹窗关闭过渡：遮罩淡出，内容加速下沉收起，结束后执行 onEnd */
+    fun animateOverlayOut(root: View, content: View?, onEnd: () -> Unit) {
+        if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            root.alpha = 0f
+            onEnd()
+            return
+        }
+        root.animate().cancel()
+        content?.animate()?.cancel()
+        root.animate()
+            .alpha(0f)
+            .setDuration(170L)
+            .setInterpolator(AccelerateInterpolator(1.8f))
+            .withEndAction(onEnd)
+            .start()
+        if (content != null) {
+            val d = content.resources.displayMetrics.density
+            content.animate()
+                .translationY(18f * d)
+                .scaleX(0.94f)
+                .scaleY(0.94f)
+                .setDuration(170L)
+                .setInterpolator(AccelerateInterpolator(1.8f))
+                .start()
+        }
+    }
+}
+
+/** 大号方形开关：滑块与凹槽等高，开启/关闭时带滑动过渡 */
+class SquareSwitchView(
+    context: Context,
+    initialChecked: Boolean,
+    private val onChange: (Boolean) -> Unit,
+) : View(context) {
+
+    private val density = resources.displayMetrics.density
+    private fun dpf(v: Float): Float = v * density
+
+    var checked: Boolean = initialChecked
+        set(value) {
+            if (field == value) return
+            field = value
+            updateDesc()
+            animateTo(if (value) 1f else 0f)
+        }
+
+    private var fraction = if (initialChecked) 1f else 0f
+    private var animator: android.animation.ValueAnimator? = null
+
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dpf(1.2f)
+    }
+    private val trackRect = RectF()
+    private val thumbRect = RectF()
+
+    init {
+        isClickable = true
+        isFocusable = true
+        updateDesc()
+        setOnClickListener {
+            checked = !checked
+            onChange(checked)
+        }
+    }
+
+    /** 外部校验失败时静默回退，不触发回调 */
+    fun setCheckedSilently(value: Boolean) {
+        if (checked == value) return
+        checked = value
+        updateDesc()
+        animator?.cancel()
+        fraction = if (value) 1f else 0f
+        invalidate()
+    }
+
+    private fun updateDesc() {
+        contentDescription = if (checked) "已开启" else "已关闭"
+    }
+
+    private fun animateTo(target: Float) {
+        animator?.cancel()
+        if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            fraction = target
+            invalidate()
+            return
+        }
+        animator = android.animation.ValueAnimator.ofFloat(fraction, target).apply {
+            duration = 200L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                fraction = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = dpf(72f).toInt() + paddingLeft + paddingRight
+        val h = dpf(36f).toInt() + paddingTop + paddingBottom
+        setMeasuredDimension(resolveSize(w, widthMeasureSpec), resolveSize(h, heightMeasureSpec))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val radius = dpf(8f)
+        trackRect.set(0f, 0f, w, h)
+        trackPaint.color = blendColor(Ui.SURFACE_ALT, Ui.ACCENT, fraction)
+        canvas.drawRoundRect(trackRect, radius, radius, trackPaint)
+        borderPaint.color = blendColor(Ui.BORDER, Ui.ACCENT_DEEP, fraction)
+        trackRect.inset(dpf(0.6f), dpf(0.6f))
+        canvas.drawRoundRect(trackRect, radius, radius, borderPaint)
+
+        // 方形滑块与凹槽等高，开启时滑到右侧
+        val thumbSize = h
+        val left = fraction * (w - thumbSize)
+        thumbRect.set(left + dpf(1f), dpf(1f), left + thumbSize - dpf(1f), h - dpf(1f))
+        thumbPaint.color = blendColor(Ui.TEXT_MUTED, Ui.ON_ACCENT, fraction)
+        canvas.drawRoundRect(thumbRect, radius - dpf(1f), radius - dpf(1f), thumbPaint)
+    }
+
+    private fun blendColor(from: Int, to: Int, t: Float): Int {
+        val p = t.coerceIn(0f, 1f)
+        val a = Color.alpha(from) + ((Color.alpha(to) - Color.alpha(from)) * p).toInt()
+        val r = Color.red(from) + ((Color.red(to) - Color.red(from)) * p).toInt()
+        val g = Color.green(from) + ((Color.green(to) - Color.green(from)) * p).toInt()
+        val b = Color.blue(from) + ((Color.blue(to) - Color.blue(from)) * p).toInt()
+        return Color.argb(a, r, g, b)
+    }
+
+    override fun onDetachedFromWindow() {
+        animator?.cancel()
+        animator = null
+        super.onDetachedFromWindow()
+    }
 }

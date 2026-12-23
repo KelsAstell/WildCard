@@ -210,6 +210,150 @@ object QrLinks {
         }
     }
 
+    /**
+     * 在指定归一化坐标附近手动补识别二维码：
+     * 依次尝试不同取景范围、放大倍数与反色，成功时把二维码框换算回整图坐标。
+     */
+    fun detectLinkNear(bitmap: Bitmap, normX: Float, normY: Float): QrHit? {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return null
+        val cx = normX.coerceIn(0f, 1f) * w
+        val cy = normY.coerceIn(0f, 1f) * h
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        val hints = decodeHints()
+        val minSide = minOf(w, h).toFloat()
+        val halves = floatArrayOf(0.10f, 0.17f, 0.26f, 0.36f)
+        for (frac in halves) {
+            val half = maxOf(56f, minSide * frac)
+            val left = (cx - half).coerceIn(0f, w - 1f).toInt()
+            val top = (cy - half).coerceIn(0f, h - 1f).toInt()
+            val right = (cx + half).coerceAtLeast(left + 24f).coerceAtMost(w.toFloat()).toInt()
+            val bottom = (cy + half).coerceAtLeast(top + 24f).coerceAtMost(h.toFloat()).toInt()
+            decodeRectHit(pixels, w, left, top, right, bottom, hints, cx, cy, half)?.let { return it }
+        }
+        return null
+    }
+
+    /** 按用户手动框选的归一化矩形区域重试识别二维码 */
+    fun detectLinkInRect(
+        bitmap: Bitmap,
+        normLeft: Float,
+        normTop: Float,
+        normRight: Float,
+        normBottom: Float,
+    ): QrHit? {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return null
+        val x0 = minOf(normLeft, normRight).coerceIn(0f, 1f) * w
+        val x1 = maxOf(normLeft, normRight).coerceIn(0f, 1f) * w
+        val y0 = minOf(normTop, normBottom).coerceIn(0f, 1f) * h
+        val y1 = maxOf(normTop, normBottom).coerceIn(0f, 1f) * h
+        val padX = maxOf(12f, (x1 - x0) * 0.12f)
+        val padY = maxOf(12f, (y1 - y0) * 0.12f)
+        val left = (x0 - padX).coerceIn(0f, w - 1f).toInt()
+        val top = (y0 - padY).coerceIn(0f, h - 1f).toInt()
+        val right = (x1 + padX).coerceAtLeast(left + 16f).coerceAtMost(w.toFloat()).toInt()
+        val bottom = (y1 + padY).coerceAtLeast(top + 16f).coerceAtMost(h.toFloat()).toInt()
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        val cx = (x0 + x1) / 2f
+        val cy = (y0 + y1) / 2f
+        val fallbackHalf = maxOf(x1 - x0, y1 - y0) / 2f
+        return decodeRectHit(pixels, w, left, top, right, bottom, decodeHints(), cx, cy, fallbackHalf)
+    }
+
+    private fun decodeHints(): Map<DecodeHintType, Any> = mapOf(
+        DecodeHintType.TRY_HARDER to true,
+        DecodeHintType.CHARACTER_SET to "UTF-8",
+        DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+    )
+
+    private fun decodeRectHit(
+        pixels: IntArray,
+        w: Int,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        hints: Map<DecodeHintType, Any>,
+        fallbackX: Float,
+        fallbackY: Float,
+        fallbackHalf: Float,
+    ): QrHit? {
+        val cw = right - left
+        val ch = bottom - top
+        if (cw < 24 || ch < 24) return null
+        val crop = IntArray(cw * ch)
+        for (row in 0 until ch) {
+            System.arraycopy(pixels, (top + row) * w + left, crop, row * cw, cw)
+        }
+        val reader = QRCodeReader()
+        for (scale in intArrayOf(1, 2, 3)) {
+            val sw = cw * scale
+            val sh = ch * scale
+            if (sw > 1400 || sh > 1400) continue
+            val base = if (scale == 1) crop else upscalePixels(crop, cw, ch, scale)
+            for (invert in booleanArrayOf(false, true)) {
+                val data = if (invert) IntArray(base.size) { base[it] xor 0x00FFFFFF } else base
+                for (binarizer in listOf(
+                    HybridBinarizer(RGBLuminanceSource(sw, sh, data)),
+                    GlobalHistogramBinarizer(RGBLuminanceSource(sw, sh, data)),
+                )) {
+                    val result = try {
+                        reader.decode(BinaryBitmap(binarizer), hints)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (result == null || result.text.isEmpty()) continue
+                    val cleaned = cleanUrl(result.text) ?: continue
+                    val rawRect = boundsOf(result, sw, sh)
+                    val rect = if (rawRect != null) {
+                        RectF(
+                            left + rawRect.left / scale,
+                            top + rawRect.top / scale,
+                            left + rawRect.right / scale,
+                            top + rawRect.bottom / scale,
+                        )
+                    } else {
+                        val rx = maxOf(16f, fallbackHalf * 0.6f)
+                        RectF(fallbackX - rx, fallbackY - rx, fallbackX + rx, fallbackY + rx)
+                    }
+                    val safe = RectF(
+                        rect.left.coerceIn(left.toFloat(), right.toFloat()),
+                        rect.top.coerceIn(top.toFloat(), bottom.toFloat()),
+                        rect.right.coerceIn(left.toFloat(), right.toFloat()),
+                        rect.bottom.coerceIn(top.toFloat(), bottom.toFloat()),
+                    )
+                    if (safe.width() < 4f || safe.height() < 4f) {
+                        safe.set(
+                            (fallbackX - 16f).coerceIn(left.toFloat(), right.toFloat()),
+                            (fallbackY - 16f).coerceIn(top.toFloat(), bottom.toFloat()),
+                            (fallbackX + 16f).coerceIn(left.toFloat(), right.toFloat()),
+                            (fallbackY + 16f).coerceIn(top.toFloat(), bottom.toFloat()),
+                        )
+                    }
+                    return QrHit(safe, QrLink(classify(cleaned), cleaned))
+                }
+            }
+        }
+        return null
+    }
+
+    private fun upscalePixels(src: IntArray, w: Int, h: Int, scale: Int): IntArray {
+        val ow = w * scale
+        val out = IntArray(ow * h * scale)
+        for (y in 0 until h * scale) {
+            val sy = y / scale
+            for (x in 0 until ow) {
+                out[y * ow + x] = src[sy * w + x / scale]
+            }
+        }
+        return out
+    }
+
     /** 由 ZXing 返回的定位点（3 个定位图案中心）推算二维码外接框 */
     private fun boundsOf(result: Result, w: Int, h: Int): RectF? {
         val pts: Array<ResultPoint> = result.resultPoints ?: return null

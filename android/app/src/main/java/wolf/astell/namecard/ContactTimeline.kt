@@ -15,6 +15,7 @@ data class TimelineNode(
     val subtitle: String,
     val card: CardRecord? = null,
     val milestone: ContactMilestone? = null,
+    val story: String = "",
 )
 
 /** 联系人维度的汇总逻辑：名片版本排序、联系方式去重、时间线节点组装 */
@@ -88,6 +89,7 @@ object ContactAggregator {
                     title = m.title.ifBlank { if (photo) "纪念图片" else "纪念日" },
                     subtitle = if (photo) "纪念图片" else "自定义纪念日",
                     milestone = m,
+                    story = m.story,
                 ),
             )
         }

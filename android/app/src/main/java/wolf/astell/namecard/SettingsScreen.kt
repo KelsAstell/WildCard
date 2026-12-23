@@ -1,7 +1,6 @@
 package wolf.astell.namecard
 
 import android.content.Context
-import android.content.res.ColorStateList
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.os.Handler
@@ -13,7 +12,6 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Switch
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
@@ -374,7 +372,9 @@ class SettingsScreen(
                 "关闭后锁定为竖屏",
                 current.followSystemRotation,
             ) { checked ->
-                applyChange { it.copy(followSystemRotation = checked) }
+                // 仅更新开关与设置，由系统方向变化按需重建，避免重复重建导致画面抽动
+                current = current.copy(followSystemRotation = checked)
+                callbacks.onSettingsUpdate(current)
             },
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(10f)
@@ -575,17 +575,7 @@ class SettingsScreen(
             },
         )
         row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        val toggle = Switch(hostContext).apply {
-            isChecked = checked
-            // 关闭时滑块为灰色，开启后使用主题色
-            thumbTintList = ColorStateList.valueOf(if (checked) Ui.ACCENT else Ui.TEXT_MUTED)
-            trackTintList = ColorStateList.valueOf(if (checked) Ui.ACCENT_BORDER else Ui.BORDER)
-            setOnCheckedChangeListener { _, value ->
-                thumbTintList = ColorStateList.valueOf(if (value) Ui.ACCENT else Ui.TEXT_MUTED)
-                trackTintList = ColorStateList.valueOf(if (value) Ui.ACCENT_BORDER else Ui.BORDER)
-                onChange(value)
-            }
-        }
+        val toggle = SquareSwitchView(hostContext, checked) { value -> onChange(value) }
         row.addView(toggle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         card.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         return card
