@@ -19,6 +19,9 @@ android/gradle/wrapper/gradle-wrapper.properties
 *.log
 debug.log
 
+# 本地构建产物（通过 GitHub Releases 分发，不提交到仓库）
+release/
+
 # OS
 .DS_Store
 Thumbs.db
