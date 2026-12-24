@@ -7,6 +7,9 @@ android/app/build/
 android/local.properties
 android/keystore/
 android/keystore.properties
+# 本机自定义的 Windows Gradle Wrapper 脚本 / 配置，模板见对应 .template 文件
+android/gradlew.bat
+android/gradle/wrapper/gradle-wrapper.properties
 
 # IDE
 .idea/

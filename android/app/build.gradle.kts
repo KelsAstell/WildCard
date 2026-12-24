@@ -20,8 +20,8 @@ android {
         applicationId = "wolf.astell.namecard"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

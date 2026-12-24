@@ -12,6 +12,11 @@
     imgCache: new Map(),
     contactSearch: '',
     timelineSearch: '',
+    batchOpen: false,
+    batch: null,
+    cardFormCtx: null,
+    qrEditorOpen: false,
+    qrEditorCtx: null,
   };
 
   const $ = (sel, root) => (root || document).querySelector(sel);
@@ -21,6 +26,52 @@
     return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
+  }
+
+  let localIdSeq = 0;
+
+  function nextLocalId(prefix) {
+    localIdSeq++;
+    return prefix + localIdSeq;
+  }
+
+  function urlKey(url) {
+    return String(url == null ? '' : url).trim();
+  }
+
+  function clamp01(v) {
+    v = Number(v);
+    if (!isFinite(v)) return 0;
+    return v < 0 ? 0 : v > 1 ? 1 : v;
+  }
+
+  /** 重渲染局部 DOM 时保留输入框焦点与光标位置 */
+  function withFocusPreserved(fn) {
+    const active = document.activeElement;
+    let rec = null;
+    if (active && active !== document.body) {
+      let selector = null;
+      if (active.id) selector = '#' + active.id;
+      else if (active.dataset && active.dataset.focusKey) selector = '[data-focus-key="' + active.dataset.focusKey + '"]';
+      if (selector) {
+        rec = { selector: selector, start: null, end: null };
+        try {
+          rec.start = active.selectionStart;
+          rec.end = active.selectionEnd;
+        } catch (e) { /* ignore */ }
+      }
+    }
+    fn();
+    if (!rec) return;
+    const el = document.querySelector(rec.selector);
+    if (el && el !== document.activeElement) {
+      try {
+        el.focus({ preventScroll: true });
+        if (rec.start != null && typeof el.setSelectionRange === 'function') {
+          el.setSelectionRange(rec.start, rec.end);
+        }
+      } catch (e) { /* ignore */ }
+    }
   }
 
   function pad2(n) { return String(n).padStart(2, '0'); }
@@ -175,6 +226,223 @@
     });
   }
 
+  function blobToDataUrl(blob) {
+    return new Promise(function (resolve, reject) {
+      const r = new FileReader();
+      r.onload = function () { resolve(r.result); };
+      r.onerror = function () { reject(new Error('读取图片失败')); };
+      r.readAsDataURL(blob);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 二维码识别与图片状态
+  // ---------------------------------------------------------------------------
+
+  function makeFileImage(file, side) {
+    return {
+      side: side,
+      file: file,
+      path: null,
+      url: URL.createObjectURL(file),
+      dataUrl: null,
+      busy: false,
+      detected: false,
+      removed: false,
+      error: '',
+      linksRef: null,
+      nameHint: String(file.name || '').replace(/\.[^.]+$/, '').trim() || '未命名',
+    };
+  }
+
+  function makeServerImage(path, side) {
+    return {
+      side: side,
+      file: null,
+      path: path,
+      url: null,
+      dataUrl: null,
+      busy: false,
+      detected: false,
+      removed: false,
+      error: '',
+      linksRef: null,
+      nameHint: '',
+    };
+  }
+
+  async function ensureImageUrl(img) {
+    if (img.url) return img.url;
+    if (img.file) {
+      img.url = URL.createObjectURL(img.file);
+      return img.url;
+    }
+    if (img.path) {
+      const url = await loadImage(img.path);
+      if (!url) throw new Error('图片加载失败');
+      img.url = url;
+      return url;
+    }
+    throw new Error('图片不可用');
+  }
+
+  async function ensureImageDataUrl(img) {
+    if (img.dataUrl) return img.dataUrl;
+    if (img.file) {
+      img.dataUrl = await fileToDataUrl(img.file);
+      return img.dataUrl;
+    }
+    if (img.path) {
+      const headers = state.token ? { 'Authorization': 'Bearer ' + state.token } : {};
+      const res = await fetch(img.path, { headers: headers });
+      if (!res.ok) throw new Error('读取图片失败');
+      const blob = await res.blob();
+      img.dataUrl = await blobToDataUrl(blob);
+      return img.dataUrl;
+    }
+    throw new Error('图片不可用');
+  }
+
+  function revokeOwnedImageUrl(img) {
+    if (!img) return;
+    if (img.file && img.url) {
+      try { URL.revokeObjectURL(img.url); } catch (e) { /* ignore */ }
+      img.url = null;
+    }
+  }
+
+  function blankLink() {
+    return { id: nextLocalId('l'), image: null, rect: null, category: '', url: '' };
+  }
+
+  function dedupeLinks(links) {
+    const out = [];
+    const seen = {};
+    (links || []).forEach(function (l) {
+      const key = urlKey(l && l.url);
+      if (!key || seen[key]) return;
+      seen[key] = 1;
+      out.push(l);
+    });
+    return out;
+  }
+
+  function addDetectedHits(links, side, hits) {
+    if (!links || !hits || !hits.length) return 0;
+    let changed = 0;
+    hits.forEach(function (h) {
+      const key = urlKey(h && h.url);
+      if (!key) return;
+      const rect = h.rect
+        ? { left: h.rect.left, top: h.rect.top, right: h.rect.right, bottom: h.rect.bottom }
+        : null;
+      const existing = links.find(function (l) { return urlKey(l.url) === key; });
+      if (existing) {
+        if (!existing.rect && rect) {
+          existing.image = side;
+          existing.rect = rect;
+          if (!existing.category) existing.category = h.category || '';
+          changed++;
+        }
+        return;
+      }
+      links.push({
+        id: nextLocalId('l'),
+        image: side,
+        rect: rect,
+        category: h.category || '网页',
+        url: h.url || key,
+      });
+      changed++;
+    });
+    if (changed > 0 && links.length > 1) {
+      const hasReal = links.some(function (l) { return !!urlKey(l.url); });
+      if (hasReal) {
+        for (let i = links.length - 1; i >= 0; i--) {
+          const l = links[i];
+          if (!urlKey(l.url) && !String(l.category || '').trim() && !l.rect) links.splice(i, 1);
+        }
+      }
+    }
+    return changed;
+  }
+
+  let qrTaskChain = Promise.resolve();
+
+  function enqueueQrTask(fn) {
+    qrTaskChain = qrTaskChain.then(fn, fn);
+    return qrTaskChain;
+  }
+
+  async function detectQr(imageBase64, options) {
+    const payload = Object.assign({ imageBase64: imageBase64 }, options || {});
+    const res = await api('/api/qr/detect', { method: 'POST', body: payload });
+    return (res && res.hits) || [];
+  }
+
+  /** 排队自动识别二维码（串行执行，避免手机端同时解码多张大图） */
+  function queueAutoDetect(img) {
+    if (!img || img.detected || img.busy || img.removed) return;
+    img.detected = true;
+    enqueueQrTask(function () {
+      if (img.removed) return null;
+      img.busy = true;
+      refreshQrUI();
+      return ensureImageDataUrl(img).then(function (data) {
+        return detectQr(data, { mode: 'auto' });
+      }).then(function (hits) {
+        if (img.removed) return;
+        const links = img.linksRef;
+        if (links) addDetectedHits(links, img.side, hits);
+      }).catch(function (e) {
+        img.error = (e && e.message) || '二维码识别失败';
+      }).then(function () {
+        img.busy = false;
+        refreshQrUI();
+      });
+    });
+  }
+
+  async function manualDetectImage(img, mode, extra) {
+    if (!img || img.removed) return;
+    if (img.busy) { toast('正在识别中，请稍候', true); return; }
+    img.busy = true;
+    refreshQrUI();
+    try {
+      const data = await ensureImageDataUrl(img);
+      const hits = await detectQr(data, Object.assign({ mode: mode }, extra || {}));
+      if (!hits.length) {
+        toast('该位置没有识别到二维码，请靠近二维码中心或精确框选后再试', true);
+        return;
+      }
+      const links = img.linksRef;
+      const changed = links ? addDetectedHits(links, img.side, hits) : 0;
+      if (!changed) {
+        toast('这个二维码已经识别过了');
+      } else {
+        const cats = [];
+        hits.forEach(function (h) {
+          if (h.category && cats.indexOf(h.category) < 0) cats.push(h.category);
+        });
+        toast('已识别：' + (cats.join('、') || '二维码'));
+      }
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      img.busy = false;
+      refreshQrUI();
+    }
+  }
+
+  function refreshQrUI() {
+    if (state.qrEditorOpen) {
+      if (qrDrag) state.qrRenderDeferred = true;
+      else renderQrEditor();
+    }
+    if (state.batchOpen) scheduleBatchRender();
+    if (state.cardFormCtx) renderFormLinkRows();
+  }
+
   function requireImageFile(file) {
     if (!file) return null;
     if (file.type && file.type.indexOf('image/') !== 0) {
@@ -210,11 +478,70 @@
     if (b) b.textContent = label;
   }
 
-  function toggleTheme() {
-    const next = currentTheme() === 'dark' ? 'light' : 'dark';
+  function applyTheme(next) {
     document.documentElement.dataset.theme = next;
     try { localStorage.setItem('wc_webui_theme', next); } catch (e) { /* ignore */ }
     updateThemeButtons();
+  }
+
+  let themeAnimating = false;
+
+  function themeClickOrigin(ev, el) {
+    if (ev && (ev.clientX || ev.clientY)) return { x: ev.clientX, y: ev.clientY };
+    if (el && el.getBoundingClientRect) {
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    }
+    return { x: (window.innerWidth || 0) / 2, y: (window.innerHeight || 0) / 2 };
+  }
+
+  function toggleTheme(ev) {
+    if (themeAnimating) return;
+    const next = currentTheme() === 'dark' ? 'light' : 'dark';
+    const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) {
+      applyTheme(next);
+      return;
+    }
+    const el = ev && ev.currentTarget ? ev.currentTarget : null;
+    const origin = themeClickOrigin(ev, el);
+    const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    const fullRadius = Math.max(
+      Math.hypot(origin.x, origin.y),
+      Math.hypot(vw - origin.x, origin.y),
+      Math.hypot(origin.x, vh - origin.y),
+      Math.hypot(vw - origin.x, vh - origin.y)
+    );
+    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#3b6fe0';
+    const mask = document.createElement('div');
+    mask.className = 'theme-reveal-mask';
+    mask.style.background = accent;
+    const startClip = 'circle(0px at ' + origin.x + 'px ' + origin.y + 'px)';
+    const endClip = 'circle(' + Math.ceil(fullRadius) + 'px at ' + origin.x + 'px ' + origin.y + 'px)';
+    mask.style.clipPath = startClip;
+    mask.style.webkitClipPath = startClip;
+    document.body.appendChild(mask);
+    themeAnimating = true;
+    void mask.offsetWidth;
+    let finished = false;
+    let fallbackTimer = null;
+    function finish() {
+      if (finished) return;
+      finished = true;
+      if (fallbackTimer) clearTimeout(fallbackTimer);
+      applyTheme(next);
+      mask.remove();
+      themeAnimating = false;
+    }
+    mask.addEventListener('transitionend', function (e) {
+      if (!e.propertyName || e.propertyName.indexOf('clip') >= 0) finish();
+    });
+    fallbackTimer = setTimeout(finish, 360);
+    requestAnimationFrame(function () {
+      mask.style.clipPath = endClip;
+      mask.style.webkitClipPath = endClip;
+    });
   }
 
   function updateCounts() {
@@ -614,7 +941,7 @@
     const cardsHtml = cards.length
       ? '<div class="mini-cards">' + cards.map(function (c) {
           return '<div class="mini-card" data-edit-card="' + esc(c.id) + '">' +
-            '<div class="thumb"><img data-src="' + esc(c.frontUrl) + '" alt=""></div>' +
+            cardThumbHtml(c, 'thumb') +
             '<div class="mini-info">' +
               '<strong>' + esc(c.name) + '</strong>' +
               '<span class="muted small">' + esc(c.event || '未填写展会') + ' · ' + fmtDate(c.createdAt) + '</span>' +
@@ -828,6 +1155,18 @@
   // 名片列表
   // ---------------------------------------------------------------------------
 
+  /** 名片缩略图：有背面时交叠显示正反面，悬停哪张哪张置顶（样式见 .has-stack） */
+  function cardThumbHtml(c, cls) {
+    const base = cls || 'card-thumb';
+    if (c.backUrl) {
+      return '<div class="' + base + ' has-stack">' +
+        '<div class="stack-layer back"><img data-src="' + esc(c.backUrl) + '" alt=""></div>' +
+        '<div class="stack-layer front"><img data-src="' + esc(c.frontUrl) + '" alt=""></div>' +
+      '</div>';
+    }
+    return '<div class="' + base + '"><img data-src="' + esc(c.frontUrl) + '" alt=""></div>';
+  }
+
   function renderCardList() {
     const box = $('#cardList');
     if (!state.cards.length) {
@@ -838,7 +1177,7 @@
       const badgeText = (c.event || '未填写展会').trim().slice(0, 12);
       return '<div class="card-item" data-id="' + esc(c.id) + '">' +
         '<span class="slant-badge amber"><span>' + esc(badgeText) + '</span></span>' +
-        '<div class="card-thumb"><img data-src="' + esc(c.frontUrl) + '" alt=""></div>' +
+        cardThumbHtml(c) +
         '<div class="card-meta">' +
           '<div class="item-title"><span class="led online"></span><span class="name">' + esc(c.name) + '</span></div>' +
           '<div class="muted small">' + esc(contactName(c.contactId) || '未关联联系人') + '</div>' +
@@ -1001,10 +1340,24 @@
   }
 
   let modalCloseTimer = null;
+  let modalCloseHandler = null;
 
-  function openModal(title, html) {
+  function runModalCloseHandler() {
+    const handler = modalCloseHandler;
+    modalCloseHandler = null;
+    if (handler) {
+      try { handler(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function openModal(title, html, options) {
+    const opts = options || {};
     const modal = $('#modal');
     if (modalCloseTimer) { clearTimeout(modalCloseTimer); modalCloseTimer = null; }
+    runModalCloseHandler();
+    modalCloseHandler = opts.onClose || null;
+    const box = $('.modal-box', modal);
+    if (box) box.classList.toggle('wide', !!opts.wide);
     modal.classList.remove('open');
     modal.classList.remove('hidden');
     $('#modalTitle').textContent = title;
@@ -1018,6 +1371,7 @@
     const modal = $('#modal');
     if (!modal || modal.classList.contains('hidden')) return;
     closeComboMenu();
+    runModalCloseHandler();
     modal.classList.remove('open');
     if (modalCloseTimer) clearTimeout(modalCloseTimer);
     modalCloseTimer = setTimeout(function () {
@@ -1028,12 +1382,729 @@
     }, 220);
   }
 
+  // ---------------------------------------------------------------------------
+  // 二维码识别弹窗（图片标注 + 点选/框选补充识别 + 联系方式编辑）
+  // ---------------------------------------------------------------------------
+
+  let qrDrag = null;
+  let qrModalTimer = null;
+
+  function openQrModalShell(title) {
+    const modal = $('#qrModal');
+    if (!modal) return;
+    if (qrModalTimer) { clearTimeout(qrModalTimer); qrModalTimer = null; }
+    $('#qrModalTitle').textContent = title || '二维码识别';
+    modal.classList.remove('open');
+    modal.classList.remove('hidden');
+    void modal.offsetWidth;
+    modal.classList.add('open');
+  }
+
+  function closeQrModal() {
+    if (!state.qrEditorOpen && !state.qrEditorCtx) return;
+    const modal = $('#qrModal');
+    const ctx = state.qrEditorCtx;
+    const qrBody = $('#qrModalBody');
+    if (qrBody && document.activeElement && qrBody.contains(document.activeElement)) {
+      try { document.activeElement.blur(); } catch (e) { /* ignore */ }
+    }
+    state.qrEditorOpen = false;
+    state.qrEditorCtx = null;
+    state.qrRenderDeferred = false;
+    qrDrag = null;
+    if (ctx && typeof ctx.onChange === 'function') {
+      try { ctx.onChange(); } catch (e) { /* ignore */ }
+    }
+    if (!modal) return;
+    modal.classList.remove('open');
+    if (qrModalTimer) clearTimeout(qrModalTimer);
+    qrModalTimer = setTimeout(function () {
+      qrModalTimer = null;
+      if (modal.classList.contains('open')) return;
+      modal.classList.add('hidden');
+      $('#qrModalBody').innerHTML = '';
+    }, 220);
+  }
+
+  function openQrEditor(opts) {
+    const images = (opts.images || []).filter(Boolean);
+    if (!images.length) return;
+    state.qrEditorCtx = {
+      images: images,
+      links: opts.links || [],
+      onChange: opts.onChange || function () {},
+    };
+    state.qrEditorOpen = true;
+    state.qrRenderDeferred = false;
+    openQrModalShell(opts.title || '二维码识别');
+    Promise.all(images.map(function (img) { return ensureImageUrl(img); })).then(function () {
+      if (!state.qrEditorOpen) return;
+      renderQrEditor();
+      images.forEach(function (img) {
+        if (!img.detected && !img.busy) queueAutoDetect(img);
+      });
+    }).catch(function (e) {
+      toast((e && e.message) || '图片加载失败', true);
+      closeQrModal();
+    });
+  }
+
+  function renderQrEditor() {
+    if (!state.qrEditorOpen || !state.qrEditorCtx) return;
+    const ctx = state.qrEditorCtx;
+    const body = $('#qrModalBody');
+    if (!body) return;
+    const links = ctx.links || [];
+    withFocusPreserved(function () {
+      const imagesHtml = ctx.images.map(function (img) {
+        const boxes = links.filter(function (l) {
+          return l.image === img.side && l.rect;
+        }).map(function (l) {
+          const r = l.rect;
+          const left = clamp01(r.left) * 100;
+          const top = clamp01(r.top) * 100;
+          const w = Math.max(0, clamp01(r.right) - clamp01(r.left)) * 100;
+          const h = Math.max(0, clamp01(r.bottom) - clamp01(r.top)) * 100;
+          return '<div class="qr-box" data-link-id="' + esc(l.id) + '" style="left:' + left.toFixed(2) + '%;top:' + top.toFixed(2) + '%;width:' + w.toFixed(2) + '%;height:' + h.toFixed(2) + '%">' +
+            '<span class="qr-box-label">' + esc(l.category || '二维码') + '</span>' +
+          '</div>';
+        }).join('');
+        const sideLabel = ctx.images.length > 1 ? (img.side === 'front' ? '正面' : '背面') : '';
+        return '<div class="qr-image-block" data-side="' + img.side + '">' +
+          (sideLabel ? '<div class="qr-image-label">' + sideLabel + '</div>' : '') +
+          '<div class="qr-stage" data-side="' + img.side + '">' +
+            '<img src="' + esc(img.url || '') + '" alt="" draggable="false">' +
+            '<div class="qr-layer" data-side="' + img.side + '">' +
+              boxes +
+              '<div class="qr-drag-box hidden"></div>' +
+              (img.busy ? '<div class="qr-busy-tag">识别中…</div>' : '') +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+      const rows = links.map(function (l) {
+        return '<div class="qr-link-row link-edit-row" data-link-id="' + esc(l.id) + '">' +
+          '<input class="link-cat" data-role="cat" data-focus-key="qrl-cat-' + esc(l.id) + '" data-suggest="category" placeholder="类型（QQ/微信…）" value="' + esc(l.category || '') + '">' +
+          '<input class="link-url" data-role="url" data-focus-key="qrl-url-' + esc(l.id) + '" placeholder="https://..." value="' + esc(l.url || '') + '">' +
+          '<button type="button" class="ghost small" data-role="remove-link">✕</button>' +
+        '</div>';
+      }).join('');
+      closeComboMenu();
+      body.innerHTML =
+        '<div class="qr-editor">' +
+          '<div class="qr-images' + (ctx.images.length > 1 ? ' two' : '') + '">' + imagesHtml + '</div>' +
+          '<div class="qr-side">' +
+            '<div class="qr-hint">点按图片或拖拽框选补充识别</div>' +
+            '<div class="qr-link-list">' + (rows || '<div class="muted small qr-no-links">暂无联系方式</div>') + '</div>' +
+            '<button type="button" id="qrAddLink" class="ghost small">＋ 添加联系方式</button>' +
+          '</div>' +
+        '</div>';
+      initSuggestions(body);
+    });
+  }
+
+  function onQrLayerPointerDown(ev) {
+    if (!state.qrEditorOpen || !state.qrEditorCtx) return;
+    if (ev.target.closest && ev.target.closest('.qr-box')) return;
+    const layer = ev.target.closest ? ev.target.closest('.qr-layer') : null;
+    if (!layer) return;
+    if (ev.button != null && ev.button !== 0) return;
+    const stage = layer.closest('.qr-stage');
+    const side = stage ? stage.dataset.side : '';
+    const img = state.qrEditorCtx.images.find(function (x) { return x.side === side; });
+    if (!img) return;
+    if (img.busy) { toast('正在识别中，请稍候', true); return; }
+    const rect = layer.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    ev.preventDefault();
+    qrDrag = {
+      img: img,
+      layer: layer,
+      rect: rect,
+      startX: ev.clientX,
+      startY: ev.clientY,
+      moved: false,
+      pointerId: ev.pointerId,
+      dragEl: layer.querySelector('.qr-drag-box'),
+    };
+    layer.classList.add('pressing');
+    try { layer.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+  }
+
+  function onQrLayerPointerMove(ev) {
+    if (!qrDrag || ev.pointerId !== qrDrag.pointerId) return;
+    const dx = ev.clientX - qrDrag.startX;
+    const dy = ev.clientY - qrDrag.startY;
+    if (!qrDrag.moved && Math.hypot(dx, dy) < 5) return;
+    qrDrag.moved = true;
+    ev.preventDefault();
+    if (!qrDrag.dragEl) return;
+    const r = qrDrag.rect;
+    const left = clamp01((Math.min(qrDrag.startX, ev.clientX) - r.left) / r.width) * 100;
+    const top = clamp01((Math.min(qrDrag.startY, ev.clientY) - r.top) / r.height) * 100;
+    const width = clamp01(Math.abs(ev.clientX - qrDrag.startX) / r.width) * 100;
+    const height = clamp01(Math.abs(ev.clientY - qrDrag.startY) / r.height) * 100;
+    qrDrag.dragEl.style.left = left.toFixed(2) + '%';
+    qrDrag.dragEl.style.top = top.toFixed(2) + '%';
+    qrDrag.dragEl.style.width = width.toFixed(2) + '%';
+    qrDrag.dragEl.style.height = height.toFixed(2) + '%';
+    qrDrag.dragEl.classList.remove('hidden');
+  }
+
+  function onQrLayerPointerUp(ev) {
+    if (!qrDrag || (ev && ev.pointerId != null && ev.pointerId !== qrDrag.pointerId)) return;
+    const d = qrDrag;
+    qrDrag = null;
+    d.layer.classList.remove('pressing');
+    if (d.dragEl) d.dragEl.classList.add('hidden');
+    if (qrDrag === null && state.qrRenderDeferred) {
+      state.qrRenderDeferred = false;
+      renderQrEditor();
+    }
+    if (!ev || ev.type !== 'pointerup') return;
+    const r = d.rect;
+    const norm = function (cx, cy) {
+      return {
+        x: clamp01((cx - r.left) / r.width),
+        y: clamp01((cy - r.top) / r.height),
+      };
+    };
+    if (d.moved) {
+      const a = norm(d.startX, d.startY);
+      const b = norm(ev.clientX, ev.clientY);
+      const left = Math.min(a.x, b.x);
+      const right = Math.max(a.x, b.x);
+      const top = Math.min(a.y, b.y);
+      const bottom = Math.max(a.y, b.y);
+      if (right - left < 0.01 || bottom - top < 0.01) {
+        toast('框选区域太小，请重新框选', true);
+        return;
+      }
+      manualDetectImage(d.img, 'rect', { left: left, top: top, right: right, bottom: bottom });
+    } else {
+      const p = norm(ev.clientX, ev.clientY);
+      manualDetectImage(d.img, 'point', { x: p.x, y: p.y });
+    }
+  }
+
+  function bindQrModalEvents() {
+    const body = $('#qrModalBody');
+    if (!body) return;
+    body.addEventListener('click', function (ev) {
+      if (!state.qrEditorOpen || !state.qrEditorCtx) return;
+      const ctx = state.qrEditorCtx;
+      const addBtn = ev.target.closest ? ev.target.closest('#qrAddLink') : null;
+      if (addBtn) {
+        const entry = blankLink();
+        ctx.links.push(entry);
+        renderQrEditor();
+        const input = body.querySelector('.qr-link-row[data-link-id="' + entry.id + '"] .link-url');
+        if (input) input.focus();
+        if (typeof ctx.onChange === 'function') ctx.onChange();
+        return;
+      }
+      const removeBtn = ev.target.closest ? ev.target.closest('[data-role="remove-link"]') : null;
+      if (removeBtn) {
+        const row = removeBtn.closest('.qr-link-row');
+        const id = row ? row.dataset.linkId : '';
+        const idx = ctx.links.findIndex(function (l) { return l.id === id; });
+        if (idx >= 0) {
+          ctx.links.splice(idx, 1);
+          renderQrEditor();
+          if (typeof ctx.onChange === 'function') ctx.onChange();
+        }
+        return;
+      }
+      const box = ev.target.closest ? ev.target.closest('.qr-box') : null;
+      if (box) {
+        const row = body.querySelector('.qr-link-row[data-link-id="' + box.dataset.linkId + '"]');
+        if (row) {
+          const input = row.querySelector('.link-url');
+          if (input) {
+            input.focus();
+            input.scrollIntoView({ block: 'nearest' });
+          }
+        }
+      }
+    });
+    body.addEventListener('input', function (ev) {
+      if (!state.qrEditorOpen || !state.qrEditorCtx) return;
+      const row = ev.target.closest ? ev.target.closest('.qr-link-row') : null;
+      if (!row) return;
+      const entry = state.qrEditorCtx.links.find(function (l) { return l.id === row.dataset.linkId; });
+      if (!entry) return;
+      const role = ev.target.dataset ? ev.target.dataset.role : '';
+      if (role === 'cat') {
+        entry.category = ev.target.value;
+        const box = body.querySelector('.qr-box[data-link-id="' + entry.id + '"] .qr-box-label');
+        if (box) box.textContent = entry.category || '二维码';
+      } else if (role === 'url') {
+        entry.url = ev.target.value;
+      }
+    });
+    body.addEventListener('pointerdown', onQrLayerPointerDown);
+    body.addEventListener('pointermove', onQrLayerPointerMove);
+    body.addEventListener('pointerup', onQrLayerPointerUp);
+    body.addEventListener('pointercancel', onQrLayerPointerUp);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 批量上传：多图暂存、拖动合并双面、批量建档
+  // ---------------------------------------------------------------------------
+
+  let stageDrag = null;
+
+  function fileNameToNickname(name) {
+    const base = String(name || '').replace(/\.[^.]+$/, '').trim();
+    return base || '未命名';
+  }
+
+  function findBatchItem(sid) {
+    if (!sid || !state.batch) return null;
+    return state.batch.items.find(function (it) { return it.id === sid; }) || null;
+  }
+
+  function revokeItemImages(item) {
+    if (!item) return;
+    [item.front, item.back].forEach(function (img) {
+      if (!img) return;
+      img.removed = true;
+      revokeOwnedImageUrl(img);
+    });
+  }
+
+  function scheduleBatchRender() {
+    if (!state.batchOpen || !state.batch) return;
+    if (stageDrag && stageDrag.dragging) { state.batch.renderDeferred = true; return; }
+    renderBatchGrid();
+  }
+
+  function stageLayerHtml(img, side) {
+    return '<div class="stack-layer ' + side + '" data-layer="' + side + '">' +
+      '<img src="' + esc(img.url || '') + '" alt="" draggable="false">' +
+    '</div>';
+  }
+
+  function stageItemHtml(item) {
+    const links = dedupeLinks(item.links);
+    const busy = item.front.busy || (item.back && item.back.busy);
+    const layers = [];
+    if (item.back) layers.push(stageLayerHtml(item.back, 'back'));
+    layers.push(stageLayerHtml(item.front, 'front'));
+    const chips = links.slice(0, 3).map(function (l) {
+      return '<span class="tag cyan">' + esc(l.category || '网页') + '</span>';
+    }).join('');
+    const more = links.length > 3 ? '<span class="muted small">+' + (links.length - 3) + '</span>' : '';
+    const linkLine = chips
+      ? '<div class="stage-links">' + chips + more + '</div>'
+      : '<div class="stage-links"><span class="muted small">' + (busy ? '识别二维码中…' : '未识别到二维码') + '</span></div>';
+    return '<div class="stage-item" data-sid="' + esc(item.id) + '">' +
+      '<div class="stage-stack' + (item.back ? ' has-stack' : '') + '">' +
+        layers.join('') +
+        '<span class="stage-qr' + (busy ? ' busy' : '') + '" data-role="qr" title="识别 / 编辑二维码">' + (busy ? '识别中…' : ('⌖ ' + links.length)) + '</span>' +
+        '<button type="button" class="stage-remove" data-role="remove" title="移除">✕</button>' +
+        (item.back ? '<button type="button" class="stage-split" data-role="split">拆开</button>' : '') +
+      '</div>' +
+      '<input class="stage-name" data-role="name" data-focus-key="stage-name-' + esc(item.id) + '" value="' + esc(item.name) + '" placeholder="名片昵称">' +
+      linkLine +
+    '</div>';
+  }
+
+  function renderBatchGrid() {
+    if (!state.batchOpen || !state.batch) return;
+    const grid = $('#batchGrid');
+    if (!grid) return;
+    const items = state.batch.items;
+    const submitBtn = $('#batchSubmit');
+    if (submitBtn && !state.batch.submitting) {
+      submitBtn.disabled = !items.length;
+      submitBtn.textContent = items.length ? ('全部建档（' + items.length + '）') : '全部建档';
+    }
+    withFocusPreserved(function () {
+      if (!items.length) {
+        grid.innerHTML = '<div class="batch-empty" id="batchEmpty">选择图片或拖到这里</div>';
+        return;
+      }
+      grid.innerHTML = items.map(stageItemHtml).join('');
+    });
+  }
+
+  function queueBatchDetect(img) {
+    queueAutoDetect(img);
+  }
+
+  function addBatchFiles(fileList) {
+    if (!fileList || !fileList.length || !state.batch) return;
+    let addedAny = false;
+    Array.from(fileList).forEach(function (file) {
+      try {
+        requireImageFile(file);
+      } catch (e) {
+        toast(e.message, true);
+        return;
+      }
+      const item = {
+        id: 's' + (++state.batch.seq),
+        name: fileNameToNickname(file.name),
+        front: makeFileImage(file, 'front'),
+        back: null,
+        links: [],
+      };
+      item.front.linksRef = item.links;
+      state.batch.items.push(item);
+      addedAny = true;
+      queueBatchDetect(item.front);
+    });
+    if (addedAny) renderBatchGrid();
+  }
+
+  function removeBatchItem(sid) {
+    const idx = state.batch ? state.batch.items.findIndex(function (it) { return it.id === sid; }) : -1;
+    if (idx < 0) return;
+    const item = state.batch.items[idx];
+    state.batch.items.splice(idx, 1);
+    revokeItemImages(item);
+    renderBatchGrid();
+  }
+
+  function mergeBatchItems(target, source) {
+    if (!target || !source || target === source) return false;
+    if (target.back || source.back) return false;
+    const srcImg = source.front;
+    srcImg.side = 'back';
+    srcImg.linksRef = target.links;
+    source.links.forEach(function (entry) {
+      entry.image = 'back';
+      const key = urlKey(entry.url);
+      if (key && target.links.some(function (l) { return urlKey(l.url) === key; })) return;
+      target.links.push(entry);
+    });
+    target.back = srcImg;
+    const idx = state.batch.items.indexOf(source);
+    if (idx >= 0) state.batch.items.splice(idx, 1);
+    renderBatchGrid();
+    return true;
+  }
+
+  function splitBatchItem(sid) {
+    const idx = state.batch ? state.batch.items.findIndex(function (it) { return it.id === sid; }) : -1;
+    if (idx < 0) return;
+    const item = state.batch.items[idx];
+    if (!item.back) return;
+    const backImg = item.back;
+    backImg.side = 'front';
+    const newLinks = [];
+    const kept = [];
+    item.links.forEach(function (entry) {
+      if (entry.image === 'back') {
+        entry.image = 'front';
+        newLinks.push(entry);
+      } else {
+        kept.push(entry);
+      }
+    });
+    item.links.length = 0;
+    Array.prototype.push.apply(item.links, kept);
+    backImg.linksRef = newLinks;
+    item.back = null;
+    const newItem = {
+      id: 's' + (++state.batch.seq),
+      name: backImg.nameHint || '未命名',
+      front: backImg,
+      back: null,
+      links: newLinks,
+    };
+    state.batch.items.splice(idx + 1, 0, newItem);
+    renderBatchGrid();
+  }
+
+  function cleanupBatch() {
+    if (!state.batchOpen) return;
+    if (state.qrEditorOpen) closeQrModal();
+    state.batchOpen = false;
+    const batch = state.batch;
+    state.batch = null;
+    if (batch) {
+      const items = batch.items || [];
+      batch.items = [];
+      items.forEach(function (item) {
+        [item.front, item.back].forEach(function (img) {
+          if (img) img.removed = true;
+        });
+      });
+      // 等弹窗淡出后再释放预览图 URL，避免淡出瞬间图片空白
+      setTimeout(function () { items.forEach(revokeItemImages); }, 260);
+    }
+  }
+
+  function endStageDrag(ev) {
+    if (!stageDrag || (ev && ev.pointerId != null && ev.pointerId !== stageDrag.pointerId)) return;
+    const d = stageDrag;
+    stageDrag = null;
+    if (d.ghost) d.ghost.remove();
+    d.itemEl.classList.remove('dragging');
+    const targetEl = d.targetEl;
+    if (targetEl) targetEl.classList.remove('drop-target');
+    if (d.dragging) {
+      if (targetEl && ev && ev.type === 'pointerup') {
+        const target = findBatchItem(targetEl.dataset.sid);
+        if (target && !target.back && !d.item.back && target !== d.item) {
+          mergeBatchItems(target, d.item);
+        }
+      }
+      if (state.batch && state.batch.renderDeferred) {
+        state.batch.renderDeferred = false;
+        renderBatchGrid();
+      }
+      return;
+    }
+    if (ev && ev.type === 'pointerup') {
+      openQrEditorForItem(d.item.id);
+    }
+  }
+
+  function openQrEditorForItem(sid) {
+    const item = findBatchItem(sid);
+    if (!item) return;
+    const images = [item.front, item.back].filter(Boolean);
+    openQrEditor({
+      title: '二维码识别',
+      images: images,
+      links: item.links,
+      onChange: function () {
+        if (state.batchOpen) scheduleBatchRender();
+      },
+    });
+  }
+
+  function openBatchModal() {
+    state.batchOpen = true;
+    state.batch = { items: [], seq: 0, submitting: false, renderDeferred: false };
+    const today = msToDateInput(Date.now());
+    const body =
+      '<div class="batch-form">' +
+        '<div class="batch-toolbar">' +
+          '<label class="batch-pick"><input id="batchFiles" type="file" accept="image/*" multiple><span class="primary small">＋ 选择图片</span></label>' +
+          '<label class="batch-field">展会<input id="batchEvent" data-suggest="event" placeholder="如 CP30"></label>' +
+          '<label class="batch-field">收录日期<input id="batchDate" type="date" value="' + today + '"></label>' +
+        '</div>' +
+        '<div id="batchGrid" class="batch-grid"><div class="batch-empty" id="batchEmpty">选择图片或拖到这里</div></div>' +
+        '<div class="batch-actions">' +
+          '<span id="batchTip" class="muted small">拖到另一张上可合并为双面名片</span>' +
+          '<button type="button" id="batchCancel" class="soft">取消</button>' +
+          '<button type="button" id="batchSubmit" class="primary" disabled>全部建档</button>' +
+        '</div>' +
+      '</div>';
+    openModal('批量上传', body, { wide: true, onClose: cleanupBatch });
+    const filesInput = $('#batchFiles');
+    const grid = $('#batchGrid');
+    filesInput.addEventListener('change', function () {
+      addBatchFiles(filesInput.files);
+      filesInput.value = '';
+    });
+    $('#batchCancel').addEventListener('click', closeModal);
+    $('#batchSubmit').addEventListener('click', submitBatch);
+
+    grid.addEventListener('click', function (ev) {
+      const empty = ev.target.closest ? ev.target.closest('#batchEmpty') : null;
+      if (empty) { filesInput.click(); return; }
+      const removeBtn = ev.target.closest ? ev.target.closest('[data-role="remove"]') : null;
+      if (removeBtn) {
+        const itemEl = removeBtn.closest('.stage-item');
+        removeBatchItem(itemEl ? itemEl.dataset.sid : '');
+        return;
+      }
+      const splitBtn = ev.target.closest ? ev.target.closest('[data-role="split"]') : null;
+      if (splitBtn) {
+        const itemEl = splitBtn.closest('.stage-item');
+        splitBatchItem(itemEl ? itemEl.dataset.sid : '');
+        return;
+      }
+      const qrBtn = ev.target.closest ? ev.target.closest('[data-role="qr"]') : null;
+      if (qrBtn) {
+        const itemEl = qrBtn.closest('.stage-item');
+        openQrEditorForItem(itemEl ? itemEl.dataset.sid : '');
+      }
+    });
+    grid.addEventListener('input', function (ev) {
+      if (!ev.target.classList || !ev.target.classList.contains('stage-name')) return;
+      const itemEl = ev.target.closest('.stage-item');
+      const item = itemEl ? findBatchItem(itemEl.dataset.sid) : null;
+      if (item) item.name = ev.target.value;
+    });
+
+    grid.addEventListener('pointerdown', function (ev) {
+      if (stageDrag) return;
+      const stack = ev.target.closest ? ev.target.closest('.stage-stack') : null;
+      if (!stack) return;
+      if (ev.target.closest('button') || ev.target.closest('.stage-qr')) return;
+      if (ev.button != null && ev.button !== 0) return;
+      const itemEl = stack.closest('.stage-item');
+      const item = itemEl ? findBatchItem(itemEl.dataset.sid) : null;
+      if (!item) return;
+      ev.preventDefault();
+      stageDrag = {
+        item: item,
+        itemEl: itemEl,
+        stack: stack,
+        pointerId: ev.pointerId,
+        startX: ev.clientX,
+        startY: ev.clientY,
+        dragging: false,
+        ghost: null,
+        targetEl: null,
+        canDrag: !item.back,
+      };
+      try { stack.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+    });
+    grid.addEventListener('pointermove', function (ev) {
+      if (!stageDrag || ev.pointerId !== stageDrag.pointerId) return;
+      const dx = ev.clientX - stageDrag.startX;
+      const dy = ev.clientY - stageDrag.startY;
+      if (!stageDrag.dragging) {
+        if (Math.hypot(dx, dy) < 6) return;
+        if (!stageDrag.canDrag) return;
+        stageDrag.dragging = true;
+        stageDrag.itemEl.classList.add('dragging');
+        const ghost = document.createElement('div');
+        ghost.className = 'drag-ghost';
+        ghost.innerHTML = '<img src="' + esc(stageDrag.item.front.url) + '" alt="">';
+        document.body.appendChild(ghost);
+        stageDrag.ghost = ghost;
+      }
+      ev.preventDefault();
+      if (stageDrag.ghost) {
+        stageDrag.ghost.style.left = ev.clientX + 'px';
+        stageDrag.ghost.style.top = ev.clientY + 'px';
+      }
+      const under = document.elementFromPoint(ev.clientX, ev.clientY);
+      const targetEl = under && under.closest ? under.closest('.stage-item') : null;
+      let target = targetEl ? findBatchItem(targetEl.dataset.sid) : null;
+      if (!target || target === stageDrag.item || target.back) target = null;
+      if (stageDrag.targetEl && stageDrag.targetEl !== targetEl) stageDrag.targetEl.classList.remove('drop-target');
+      stageDrag.targetEl = target ? targetEl : null;
+      if (stageDrag.targetEl) stageDrag.targetEl.classList.add('drop-target');
+    }, { passive: false });
+    grid.addEventListener('pointerup', endStageDrag);
+    grid.addEventListener('pointercancel', endStageDrag);
+
+    grid.addEventListener('dragover', function (ev) {
+      if (!ev.dataTransfer || Array.from(ev.dataTransfer.types || []).indexOf('Files') < 0) return;
+      ev.preventDefault();
+      grid.classList.add('file-over');
+    });
+    grid.addEventListener('dragleave', function (ev) {
+      if (!grid.contains(ev.relatedTarget)) grid.classList.remove('file-over');
+    });
+    grid.addEventListener('drop', function (ev) {
+      if (!ev.dataTransfer || !ev.dataTransfer.files || !ev.dataTransfer.files.length) return;
+      ev.preventDefault();
+      grid.classList.remove('file-over');
+      addBatchFiles(ev.dataTransfer.files);
+    });
+  }
+
+  async function submitBatch() {
+    const batch = state.batch;
+    if (!batch || batch.submitting) return;
+    if (!batch.items.length) { toast('请先选择图片', true); return; }
+    const dateInput = $('#batchDate');
+    const createdAt = dateInput ? dateInputToMs(dateInput.value) : null;
+    if (!createdAt) { toast('请选择收录日期', true); return; }
+    const eventInput = $('#batchEvent');
+    const event = eventInput ? eventInput.value.trim() : '';
+    batch.submitting = true;
+    const submitBtn = $('#batchSubmit');
+    const cancelBtn = $('#batchCancel');
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = '识别二维码中…'; }
+    if (cancelBtn) cancelBtn.disabled = true;
+    let created = 0;
+    let failedMsg = '';
+    try {
+      await qrTaskChain.catch(function () {});
+      const total = batch.items.length;
+      while (batch.items.length) {
+        const item = batch.items[0];
+        if (submitBtn) submitBtn.textContent = '正在建档 ' + (created + 1) + ' / ' + total + '…';
+        const name = (item.name || '').trim() || item.front.nameHint || '未命名';
+        const links = dedupeLinks(item.links).map(function (l) {
+          return { category: (l.category || '').trim() || '网页', url: (l.url || '').trim() };
+        }).filter(function (l) { return !!l.url; });
+        try {
+          const payload = { name: name, event: event, createdAt: createdAt, links: links };
+          payload.frontImageBase64 = await ensureImageDataUrl(item.front);
+          if (item.back) payload.backImageBase64 = await ensureImageDataUrl(item.back);
+          await api('/api/cards', { method: 'POST', body: payload });
+        } catch (e) {
+          failedMsg = '「' + name + '」建档失败：' + (e && e.message ? e.message : '未知错误');
+          break;
+        }
+        created++;
+        batch.items.shift();
+        revokeItemImages(item);
+        if (state.batch === batch) renderBatchGrid();
+      }
+      if (created > 0) await refreshAll();
+      if (!batch.items.length) {
+        closeModal();
+        if (created > 0) toast('已建档 ' + created + ' 张名片');
+      } else {
+        toast(failedMsg || '部分名片未建档', true);
+      }
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      if (state.batch === batch) {
+        batch.submitting = false;
+        renderBatchGrid();
+        if (cancelBtn) cancelBtn.disabled = false;
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 名片表单
+  // ---------------------------------------------------------------------------
+
   function linkRowHtml(l) {
-    return '<div class="link-edit-row">' +
-      '<input class="link-cat" data-suggest="category" placeholder="类型（QQ/微信…）" value="' + esc(l.category || '') + '">' +
-      '<input class="link-url" placeholder="https://..." value="' + esc(l.url || '') + '">' +
+    return '<div class="link-edit-row" data-link-id="' + esc(l.id) + '">' +
+      '<input class="link-cat" data-role="cat" data-focus-key="fl-cat-' + esc(l.id) + '" data-suggest="category" placeholder="类型（QQ/微信…）" value="' + esc(l.category || '') + '">' +
+      '<input class="link-url" data-role="url" data-focus-key="fl-url-' + esc(l.id) + '" placeholder="https://..." value="' + esc(l.url || '') + '">' +
       '<button type="button" class="ghost small remove-link">✕</button>' +
     '</div>';
+  }
+
+  function renderFormLinkRows() {
+    const ctx = state.cardFormCtx;
+    const box = $('#linkRows');
+    if (!ctx || !box) return;
+    withFocusPreserved(function () {
+      if (!ctx.links.length) ctx.links.push(blankLink());
+      box.innerHTML = ctx.links.map(linkRowHtml).join('');
+      initSuggestions(box);
+    });
+  }
+
+  function cleanupCardForm(ctx) {
+    if (state.cardFormCtx === ctx) state.cardFormCtx = null;
+    if (state.qrEditorOpen) closeQrModal();
+    const imgs = [ctx.images.front, ctx.images.back].filter(Boolean);
+    imgs.forEach(function (img) { img.removed = true; });
+    setTimeout(function () { imgs.forEach(revokeOwnedImageUrl); }, 260);
+  }
+
+  function openCardQrEditor(ctx) {
+    if (!ctx || state.cardFormCtx !== ctx) return;
+    const images = [ctx.images.front, ctx.images.back].filter(Boolean);
+    if (!images.length) { toast('请先上传名片图片', true); return; }
+    openQrEditor({
+      title: '二维码识别',
+      images: images,
+      links: ctx.links,
+      onChange: function () {
+        if (state.cardFormCtx === ctx) renderFormLinkRows();
+      },
+    });
   }
 
   function openCardForm(card, presetContactId) {
@@ -1041,7 +2112,25 @@
     const selectedContactId = card ? (card.contactId || '') : (presetContactId || '');
     const selectedContact = state.contacts.find(function (c) { return c.id === selectedContactId; });
     const initialContactName = selectedContact ? selectedContact.name : '';
-    const links = (card && card.links && card.links.length) ? card.links : [{ category: '', url: '' }];
+    const formCtx = {
+      links: [],
+      images: { front: null, back: null },
+      cardId: isEdit ? card.id : null,
+    };
+    (card && card.links ? card.links : []).forEach(function (l) {
+      formCtx.links.push({
+        id: nextLocalId('l'),
+        image: null,
+        rect: null,
+        category: l.category || '',
+        url: l.url || '',
+      });
+    });
+    if (!formCtx.links.length) formCtx.links.push(blankLink());
+    if (card && card.frontUrl) formCtx.images.front = makeServerImage(card.frontUrl, 'front');
+    if (card && card.backUrl) formCtx.images.back = makeServerImage(card.backUrl, 'back');
+    if (formCtx.images.front) formCtx.images.front.linksRef = formCtx.links;
+    if (formCtx.images.back) formCtx.images.back.linksRef = formCtx.links;
     const body =
       '<form id="cardForm" class="form-grid">' +
         '<label>名片昵称<input id="cardName" required value="' + esc(card ? card.name : '') + '" placeholder="名片上的昵称"></label>' +
@@ -1050,7 +2139,7 @@
         '<label>所属联系人<input id="cardContact" data-suggest="contact" value="' + esc(initialContactName) + '" placeholder="输入一个字可联想已有联系人，输入新名称则新建"></label>' +
         '<div class="links-editor">' +
           '<div class="links-head"><span>联系方式（可选）</span><button type="button" id="addLinkBtn" class="ghost small">＋ 添加联系方式</button></div>' +
-          '<div id="linkRows">' + links.map(linkRowHtml).join('') + '</div>' +
+          '<div id="linkRows"></div>' +
         '</div>' +
         '<div class="upload-row">' +
           '<label>正面图片' + (isEdit ? '（不选择则保留原图）' : '（必填）') + ' <span class="muted small">仅支持上传图片</span>' +
@@ -1059,8 +2148,14 @@
             '<input id="cardBack" type="file" accept="image/*"></label>' +
         '</div>' +
         '<div class="preview-row">' +
-          '<div class="preview"><img id="frontPreview" class="' + (card && card.frontUrl ? '' : 'hidden') + '" data-src="' + (card && card.frontUrl ? esc(card.frontUrl) : '') + '" alt=""></div>' +
-          '<div class="preview"><img id="backPreview" class="' + (card && card.backUrl ? '' : 'hidden') + '" data-src="' + (card && card.backUrl ? esc(card.backUrl) : '') + '" alt=""></div>' +
+          '<div class="preview' + (card && card.frontUrl ? ' has-image' : '') + '" data-preview-side="front">' +
+            '<img id="frontPreview" class="' + (card && card.frontUrl ? '' : 'hidden') + '" data-src="' + (card && card.frontUrl ? esc(card.frontUrl) : '') + '" alt="">' +
+            '<button type="button" class="preview-qr-btn ghost small' + (card && card.frontUrl ? '' : ' hidden') + '">⌖ 二维码</button>' +
+          '</div>' +
+          '<div class="preview' + (card && card.backUrl ? ' has-image' : '') + '" data-preview-side="back">' +
+            '<img id="backPreview" class="' + (card && card.backUrl ? '' : 'hidden') + '" data-src="' + (card && card.backUrl ? esc(card.backUrl) : '') + '" alt="">' +
+            '<button type="button" class="preview-qr-btn ghost small' + (card && card.backUrl ? '' : ' hidden') + '">⌖ 二维码</button>' +
+          '</div>' +
         '</div>' +
         '<div class="row-actions">' +
           '<button type="button" id="cardCancel" class="soft">取消</button>' +
@@ -1068,30 +2163,57 @@
         '</div>' +
       '</form>';
 
-    openModal(isEdit ? '编辑名片' : '新建名片', body);
+    openModal(isEdit ? '编辑名片' : '新建名片', body, {
+      onClose: function () { cleanupCardForm(formCtx); },
+    });
+    state.cardFormCtx = formCtx;
+    renderFormLinkRows();
     hydrateImages($('#modalBody'));
     $$('#modalBody img').forEach(function (img) { if (img.getAttribute('data-src') === null && img.src) img.classList.add('loaded'); });
 
     $('#cardCancel').addEventListener('click', closeModal);
     $('#addLinkBtn').addEventListener('click', function () {
-      $('#linkRows').insertAdjacentHTML('beforeend', linkRowHtml({ category: '', url: '' }));
-      initSuggestions($('#linkRows'));
+      const entry = blankLink();
+      formCtx.links.push(entry);
+      renderFormLinkRows();
+      const input = $('#linkRows .link-edit-row[data-link-id="' + entry.id + '"] .link-url');
+      if (input) input.focus();
+    });
+    $('#linkRows').addEventListener('input', function (ev) {
+      const row = ev.target.closest ? ev.target.closest('.link-edit-row') : null;
+      if (!row) return;
+      const entry = formCtx.links.find(function (l) { return l.id === row.dataset.linkId; });
+      if (!entry) return;
+      const role = ev.target.dataset ? ev.target.dataset.role : '';
+      if (role === 'cat') entry.category = ev.target.value;
+      else if (role === 'url') entry.url = ev.target.value;
     });
     $('#linkRows').addEventListener('click', function (ev) {
       const btn = ev.target.closest ? ev.target.closest('.remove-link') : null;
       if (!btn) return;
       const row = btn.closest('.link-edit-row');
-      if ($('#linkRows').children.length > 1) {
-        row.remove();
+      const idx = formCtx.links.findIndex(function (l) { return l.id === row.dataset.linkId; });
+      if (idx < 0) return;
+      if (formCtx.links.length > 1) {
+        formCtx.links.splice(idx, 1);
       } else {
-        $('.link-cat', row).value = '';
-        $('.link-url', row).value = '';
+        formCtx.links[idx].category = '';
+        formCtx.links[idx].url = '';
+        formCtx.links[idx].image = null;
+        formCtx.links[idx].rect = null;
       }
+      renderFormLinkRows();
+    });
+    $$('.preview', $('#modalBody')).forEach(function (pv) {
+      pv.addEventListener('click', function () {
+        const side = pv.dataset.previewSide;
+        if (formCtx.images[side]) openCardQrEditor(formCtx);
+      });
     });
 
-    function bindPreview(inputId, previewId) {
+    function bindPreview(inputId, previewId, side) {
       $(inputId).addEventListener('change', function () {
-        const img = $(previewId);
+        const imgEl = $(previewId);
         const file = $(inputId).files[0];
         if (!file) return;
         try {
@@ -1101,13 +2223,31 @@
           $(inputId).value = '';
           return;
         }
-        img.src = URL.createObjectURL(file);
-        img.classList.remove('hidden');
-        img.classList.add('loaded');
+        // 替换图片时清掉旧图上的二维码识别结果
+        for (let i = formCtx.links.length - 1; i >= 0; i--) {
+          if (formCtx.links[i].image === side) formCtx.links.splice(i, 1);
+        }
+        const oldImg = formCtx.images[side];
+        if (oldImg) {
+          oldImg.removed = true;
+          revokeOwnedImageUrl(oldImg);
+        }
+        const imgState = makeFileImage(file, side);
+        imgState.linksRef = formCtx.links;
+        formCtx.images[side] = imgState;
+        const pv = imgEl.closest('.preview');
+        if (pv) pv.classList.add('has-image');
+        const qrBtn = pv ? pv.querySelector('.preview-qr-btn') : null;
+        if (qrBtn) qrBtn.classList.remove('hidden');
+        imgEl.src = imgState.url;
+        imgEl.classList.remove('hidden');
+        imgEl.classList.add('loaded');
+        renderFormLinkRows();
+        queueAutoDetect(imgState);
       });
     }
-    bindPreview('#cardFront', '#frontPreview');
-    bindPreview('#cardBack', '#backPreview');
+    bindPreview('#cardFront', '#frontPreview', 'front');
+    bindPreview('#cardBack', '#backPreview', 'back');
 
     $('#cardForm').addEventListener('submit', async function (ev) {
       ev.preventDefault();
@@ -1115,26 +2255,23 @@
       if (!name) { toast('请填写名片昵称', true); return; }
       const createdAt = dateInputToMs($('#cardDate').value);
       if (!createdAt) { toast('请选择收录日期', true); return; }
-      const linksPayload = $$('.link-edit-row', $('#linkRows')).map(function (row) {
-        return {
-          category: $('.link-cat', row).value.trim() || '网页',
-          url: $('.link-url', row).value.trim(),
-        };
-      }).filter(function (l) { return !!l.url; });
+      const linksPayload = [];
+      const seen = {};
+      formCtx.links.forEach(function (l) {
+        const url = (l.url || '').trim();
+        if (!url) return;
+        const key = urlKey(url);
+        if (seen[key]) return;
+        seen[key] = 1;
+        linksPayload.push({ category: (l.category || '').trim() || '网页', url: url });
+      });
       const contactInput = $('#cardContact').value.trim();
       const matchedContact = state.contacts.find(function (c) { return c.name === contactInput; });
       const contactId = matchedContact ? matchedContact.id : '';
       const contactName = matchedContact ? '' : contactInput;
-      let frontFile = null;
-      let backFile = null;
-      try {
-        frontFile = requireImageFile($('#cardFront').files[0]);
-        backFile = requireImageFile($('#cardBack').files[0]);
-      } catch (e) {
-        toast(e.message, true);
-        return;
-      }
-      if (!isEdit && !frontFile) { toast('新建名片必须上传正面图片', true); return; }
+      const frontImg = formCtx.images.front;
+      const backImg = formCtx.images.back;
+      if (!isEdit && !(frontImg && frontImg.file)) { toast('新建名片必须上传正面图片', true); return; }
       const payload = {
         name: name,
         event: $('#cardEvent').value.trim(),
@@ -1144,8 +2281,8 @@
         links: linksPayload,
       };
       try {
-        if (frontFile) payload.frontImageBase64 = await fileToDataUrl(frontFile);
-        if (backFile) payload.backImageBase64 = await fileToDataUrl(backFile);
+        if (frontImg && frontImg.file) payload.frontImageBase64 = await ensureImageDataUrl(frontImg);
+        if (backImg && backImg.file) payload.backImageBase64 = await ensureImageDataUrl(backImg);
         if (isEdit) {
           await api('/api/cards/' + encodeURIComponent(card.id), { method: 'PUT', body: payload });
         } else {
@@ -1215,6 +2352,12 @@
 
   document.addEventListener('keydown', function (ev) {
     if (ev.key === 'Escape') {
+      if (state.qrEditorOpen) {
+        ev.preventDefault();
+        closeQrModal();
+        return;
+      }
+      if (state.batch && state.batch.submitting) return;
       const modal = $('#modal');
       if (modal && !modal.classList.contains('hidden')) {
         ev.preventDefault();
@@ -1275,10 +2418,21 @@
     });
     $('#newContactBtn').addEventListener('click', openNewContactModal);
     $('#newCardBtn').addEventListener('click', function () { openCardForm(null); });
-    $('#modalClose').addEventListener('click', closeModal);
-    $('#modal').addEventListener('click', function (ev) {
-      if (ev.target.id === 'modal') closeModal();
+    $('#batchUploadBtn').addEventListener('click', openBatchModal);
+    $('#modalClose').addEventListener('click', function () {
+      if (state.batch && state.batch.submitting) return;
+      closeModal();
     });
+    $('#modal').addEventListener('click', function (ev) {
+      if (ev.target.id !== 'modal') return;
+      if (state.batch && state.batch.submitting) return;
+      closeModal();
+    });
+    $('#qrModalClose').addEventListener('click', closeQrModal);
+    $('#qrModal').addEventListener('click', function (ev) {
+      if (ev.target.id === 'qrModal') closeQrModal();
+    });
+    bindQrModalEvents();
     if (state.token) {
       refreshAll().then(function () { showApp(); }).catch(function (e) {
         if (e.message !== 'unauthorized') showLogin(e.message);

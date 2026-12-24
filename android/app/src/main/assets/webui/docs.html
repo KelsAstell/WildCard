@@ -77,6 +77,7 @@
       <tr><td><span class="method put">PUT</span></td><td class="endpoint">/api/cards/{id}</td><td>编辑名片信息，可选替换正/背面图片</td></tr>
       <tr><td><span class="method get">GET</span></td><td class="endpoint">/api/cards/{id}/front</td><td>获取名片正面图片（JPEG）</td></tr>
       <tr><td><span class="method get">GET</span></td><td class="endpoint">/api/cards/{id}/back</td><td>获取名片背面图片（JPEG）</td></tr>
+      <tr><td><span class="method post">POST</span></td><td class="endpoint">/api/qr/detect</td><td>识别图片中的二维码链接（自动 / 点选 / 框选）</td></tr>
       <tr><td><span class="method get">GET</span></td><td class="endpoint">/api/device</td><td>获取手机核心状态（电量、存储、内存、连接状态、系统信息）</td></tr>
     </table>
   </div>
@@ -236,6 +237,33 @@
 
     <h3><span class="method get">GET</span><span class="endpoint">/api/cards/{id}/front</span> / <span class="method get">GET</span><span class="endpoint">/api/cards/{id}/back</span></h3>
     <p>返回名片正面/背面 JPEG 图片。没有背面图片时返回 404。浏览器 <code>&lt;img&gt;</code> 无法携带请求头，前端页面通过 <code>fetch</code> 携带 <code>Authorization</code> 头后转成 Blob URL 显示。</p>
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0">二维码识别接口</h2>
+
+    <h3><span class="method post">POST</span><span class="endpoint">/api/qr/detect</span></h3>
+    <p>识别图片中的二维码链接（自动去除跟踪参数并归类），返回 <code>200</code> 与识别结果。</p>
+    <table>
+      <tr><th>字段</th><th>类型</th><th>必填</th><th>说明</th></tr>
+      <tr><td>imageBase64</td><td>string</td><td>是</td><td>图片 base64 或 data URL</td></tr>
+      <tr><td>mode</td><td>string</td><td>否</td><td><code>auto</code>（默认，识别全图全部二维码）、<code>point</code>（点选补充）、<code>rect</code>（框选补充）</td></tr>
+      <tr><td>x / y</td><td>number</td><td>mode=point 时必填</td><td>点选位置，按图片宽高归一化到 0-1 的坐标</td></tr>
+      <tr><td>left / top / right / bottom</td><td>number</td><td>mode=rect 时必填</td><td>框选区域，按图片宽高归一化到 0-1 的坐标</td></tr>
+    </table>
+    <pre><code>{
+  "hits": [
+    {
+      "rect": { "left": 0.12, "top": 0.34, "right": 0.45, "bottom": 0.62 },
+      "category": "QQ",
+      "url": "https://qm.qq.com/q/xxxx"
+    }
+  ]
+}</code></pre>
+    <p><code>rect</code> 为二维码在图片中的归一化外接框；没有识别到二维码时 <code>hits</code> 为空数组。</p>
+    <pre><code>curl -X POST -H "Authorization: Bearer your_password" -H "Content-Type: application/json" \
+  -d '{"imageBase64":"data:image/jpeg;base64,/9j/4AAQ...","mode":"auto"}' \
+  http://192.168.1.10:8765/api/qr/detect</code></pre>
   </div>
 
   <div class="card">

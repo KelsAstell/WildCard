@@ -1,0 +1,9 @@
+# 本机 Gradle Wrapper 配置模板：复制为 gradle-wrapper.properties 后按本机环境修改 distributionUrl
+# 可使用官方下载地址，或改成 file\:///本地路径/gradle-8.11.1-bin.zip
+distributionBase=GRADLE_USER_HOME
+distributionPath=wrapper/dists
+distributionUrl=https\://services.gradle.org/distributions/gradle-8.11.1-bin.zip
+networkTimeout=10000
+validateDistributionUrl=true
+zipStoreBase=GRADLE_USER_HOME
+zipStorePath=wrapper/dists

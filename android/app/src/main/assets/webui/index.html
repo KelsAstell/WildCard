@@ -74,7 +74,10 @@
       <div class="panel cards-panel glass">
         <div class="panel-head">
           <h2>名片档案 <span id="cardCount" class="count">0</span></h2>
-          <button type="button" id="newCardBtn" class="primary small">＋ 新建名片</button>
+          <div class="head-actions">
+            <button type="button" id="batchUploadBtn" class="soft small">批量上传</button>
+            <button type="button" id="newCardBtn" class="primary small">＋ 新建名片</button>
+          </div>
         </div>
         <div id="cardList" class="card-grid"></div>
       </div>
@@ -91,6 +94,16 @@
       <button type="button" id="modalClose" class="ghost small">✕</button>
     </div>
     <div id="modalBody" class="modal-body"></div>
+  </div>
+</div>
+
+<div id="qrModal" class="modal qr-modal hidden">
+  <div class="modal-box qr-modal-box glass">
+    <div class="modal-head">
+      <h3 id="qrModalTitle">二维码识别</h3>
+      <button type="button" id="qrModalClose" class="ghost small">✕</button>
+    </div>
+    <div id="qrModalBody" class="modal-body"></div>
   </div>
 </div>
 

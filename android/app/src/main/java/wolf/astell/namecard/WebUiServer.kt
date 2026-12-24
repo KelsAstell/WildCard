@@ -30,6 +30,7 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 data class WebUiStatus(
     val running: Boolean,
@@ -55,6 +56,7 @@ class WebUiServer(
         private const val MAX_BODY = 30 * 1024 * 1024
         private const val MAX_HEADER_LINE = 8192
         private const val MAX_IMAGE_SIDE = 2400
+        private const val QR_IMAGE_MAX_SIDE = 1600
         private const val JSON_TYPE = "application/json; charset=utf-8"
     }
 
@@ -328,6 +330,7 @@ class WebUiServer(
         when (segs[0]) {
             "contacts" -> routeContactsApi(req, output, segs)
             "cards" -> routeCardsApi(req, output, segs)
+            "qr" -> routeQrApi(req, output, segs)
             "device" -> {
                 if (req.method != "GET" || segs.size != 1) throw HttpError(405, "请求方法不支持")
                 sendJson(output, 200, deviceJson())
@@ -660,6 +663,116 @@ class WebUiServer(
         }
     }
 
+    private fun routeQrApi(req: HttpRequest, output: OutputStream, segs: List<String>) {
+        if (segs.size != 2 || segs[1] != "detect") throw HttpError(404, "接口不存在")
+        if (req.method != "POST") throw HttpError(405, "请求方法不支持")
+        val body = parseJsonBody(req)
+        val raw = body.optString("imageBase64", "").trim()
+        if (raw.isEmpty()) throw HttpError(400, "缺少图片 imageBase64")
+        val mode = body.optString("mode", "auto").trim().lowercase().ifBlank { "auto" }
+        if (mode != "auto" && mode != "point" && mode != "rect") {
+            throw HttpError(400, "mode 仅支持 auto / point / rect")
+        }
+        val bitmap = decodeImage(raw, "图片", QR_IMAGE_MAX_SIDE)
+        try {
+            val w = bitmap.width
+            val h = bitmap.height
+            val hits: List<QrHit> = when (mode) {
+                "point" -> {
+                    val x = normalizedValue(body, "x").toFloat()
+                    val y = normalizedValue(body, "y").toFloat()
+                    listOfNotNull(detectWithEnhanced(bitmap) { QrLinks.detectLinkNear(it, x, y) })
+                }
+
+                "rect" -> {
+                    val left = normalizedValue(body, "left").toFloat()
+                    val top = normalizedValue(body, "top").toFloat()
+                    val right = normalizedValue(body, "right").toFloat()
+                    val bottom = normalizedValue(body, "bottom").toFloat()
+                    listOfNotNull(
+                        detectWithEnhanced(bitmap) {
+                            QrLinks.detectLinkInRect(it, left, top, right, bottom)
+                        },
+                    )
+                }
+
+                else -> detectAutoLinks(bitmap)
+            }
+            val arr = JSONArray()
+            for (hit in hits) {
+                arr.put(
+                    JSONObject().apply {
+                        put(
+                            "rect",
+                            JSONObject().apply {
+                                put("left", normalizeRectValue(hit.rect.left, w))
+                                put("top", normalizeRectValue(hit.rect.top, h))
+                                put("right", normalizeRectValue(hit.rect.right, w))
+                                put("bottom", normalizeRectValue(hit.rect.bottom, h))
+                            },
+                        )
+                        put("category", hit.link.category)
+                        put("url", hit.link.url)
+                    },
+                )
+            }
+            sendJson(output, 200, JSONObject().apply { put("hits", arr) })
+        } finally {
+            runCatching { bitmap.recycle() }
+        }
+    }
+
+    /** 先识别原图，未命中或不足两个时补充识别增强图（与 App 确认页一致） */
+    private fun detectAutoLinks(bitmap: Bitmap): List<QrHit> {
+        val found = LinkedHashMap<String, QrHit>()
+        fun merge(hits: List<QrHit>) {
+            for (hit in hits) {
+                val key = hit.link.category + "|" + hit.link.url
+                if (!found.containsKey(key)) found[key] = hit
+            }
+        }
+        runCatching { merge(QrLinks.detectLinks(bitmap)) }
+        if (found.size < 2) {
+            val enhanced = runCatching { Vision.enhanceCard(bitmap, 1f) }.getOrNull()
+            if (enhanced != null) {
+                try {
+                    runCatching { merge(QrLinks.detectLinks(enhanced)) }
+                } finally {
+                    runCatching { enhanced.recycle() }
+                }
+            }
+        }
+        return found.values.toList()
+    }
+
+    private fun detectWithEnhanced(bitmap: Bitmap, detect: (Bitmap) -> QrHit?): QrHit? {
+        runCatching { detect(bitmap) }.getOrNull()?.let { return it }
+        val enhanced = runCatching { Vision.enhanceCard(bitmap, 1f) }.getOrNull() ?: return null
+        return try {
+            runCatching { detect(enhanced) }.getOrNull()
+        } finally {
+            runCatching { enhanced.recycle() }
+        }
+    }
+
+    private fun normalizedValue(body: JSONObject, key: String): Double {
+        val raw = body.opt(key)
+        if (raw == null || raw == JSONObject.NULL) throw HttpError(400, "缺少参数 $key")
+        val v = when (raw) {
+            is Number -> raw.toDouble()
+            is String -> raw.trim().toDoubleOrNull()
+            else -> null
+        } ?: throw HttpError(400, "$key 必须是 0-1 之间的数字")
+        if (v.isNaN() || v.isInfinite()) throw HttpError(400, "$key 必须是 0-1 之间的数字")
+        return v.coerceIn(0.0, 1.0)
+    }
+
+    private fun normalizeRectValue(value: Float, size: Int): Double {
+        if (size <= 0) return 0.0
+        val normalized = (value / size).toDouble().coerceIn(0.0, 1.0)
+        return (normalized * 10000.0).roundToInt() / 10000.0
+    }
+
     private fun contactSummaryJson(c: ContactRecord, cards: List<CardRecord>): JSONObject {
         val contactCards = ContactAggregator.cardsOf(c.id, cards)
         val links = ContactAggregator.dedupeLinks(contactCards)
@@ -802,7 +915,7 @@ class WebUiServer(
         return out
     }
 
-    private fun decodeImage(raw: String, fieldLabel: String): Bitmap {
+    private fun decodeImage(raw: String, fieldLabel: String, maxSide: Int = MAX_IMAGE_SIDE): Bitmap {
         val dataPart = if (raw.startsWith("data:", ignoreCase = true)) {
             val idx = raw.indexOf(',')
             if (idx < 0) throw HttpError(400, "$fieldLabel 图片数据格式不正确")
@@ -822,7 +935,7 @@ class WebUiServer(
         }
         var sample = 1
         val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-        while (maxDim / sample > MAX_IMAGE_SIDE) sample *= 2
+        while (maxDim / sample > maxSide) sample *= 2
         return BitmapFactory.decodeByteArray(
             bytes,
             0,

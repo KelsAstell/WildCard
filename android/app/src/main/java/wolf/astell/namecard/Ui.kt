@@ -72,15 +72,21 @@ object Ui {
 
     private var appliedThemeKey: String? = null
 
-    /** 按主题模式与系统配置刷新色板；返回配色是否发生变化 */
-    fun applyTheme(config: Configuration): Boolean {
+    private fun resolveNight(mode: ThemeMode, config: Configuration): Boolean {
         val systemNight = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        val night = when (themeMode) {
+        return when (mode) {
             ThemeMode.SYSTEM -> systemNight
             ThemeMode.DEMON_GREEN -> true
             ThemeMode.ANGEL_BLUE, ThemeMode.PCD_GRAY -> false
         }
-        val key = themeMode.name + "|" + night
+    }
+
+    private fun themeKey(mode: ThemeMode, night: Boolean): String = mode.name + "|" + night
+
+    /** 按主题模式与系统配置刷新色板；返回配色是否发生变化 */
+    fun applyTheme(config: Configuration): Boolean {
+        val night = resolveNight(themeMode, config)
+        val key = themeKey(themeMode, night)
         val changed = appliedThemeKey != null && appliedThemeKey != key
         if (key != appliedThemeKey) {
             appliedThemeKey = key
@@ -92,6 +98,12 @@ object Ui {
             }
         }
         return changed
+    }
+
+    /** 若切换到指定主题模式，配色是否会实际变化（用于决定是否播放切换动画） */
+    fun wouldThemeChange(config: Configuration, mode: ThemeMode): Boolean {
+        val key = themeKey(mode, resolveNight(mode, config))
+        return appliedThemeKey != null && appliedThemeKey != key
     }
 
     private fun applyLightPalette() {

@@ -25,6 +25,7 @@ class SettingsScreen(
 
     interface Callbacks {
         fun onSettingsUpdate(settings: AppSettings)
+        fun onSettingsThemeChange(settings: AppSettings, originX: Float, originY: Float)
         fun onSettingsRequestCamera(onReady: () -> Unit)
         fun onSettingsOpenHome()
         fun onSettingsOpenAllCards()
@@ -46,6 +47,8 @@ class SettingsScreen(
     private var previewWarning: android.widget.TextView? = null
     private var previewRunning = false
     private var previewError: String? = null
+    private var lastTouchX = 0f
+    private var lastTouchY = 0f
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val previewListener = object : CameraController.Listener {
@@ -102,10 +105,21 @@ class SettingsScreen(
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (drawer.onTouchEvent(ev)) return true
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            val loc = IntArray(2)
+            getLocationInWindow(loc)
+            lastTouchX = loc[0] + ev.x
+            lastTouchY = loc[1] + ev.y
+        }
         return super.dispatchTouchEvent(ev)
     }
 
     fun onOrientationChanged() {
+        rebuild()
+    }
+
+    /** 宿主完成主题切换后按新色板重建当前设置页（保留滚动位置） */
+    fun onThemeApplied() {
         rebuild()
     }
 
@@ -355,7 +369,11 @@ class SettingsScreen(
                 ThemeMode.SYSTEM -> 0x00000000
             }
             OptionItem(label, current.theme == mode, swatch, hollowSwatch = mode == ThemeMode.SYSTEM) {
-                applyChange { it.copy(theme = mode) }
+                if (current.theme != mode) {
+                    val next = current.copy(theme = mode)
+                    current = next
+                    callbacks.onSettingsThemeChange(next, lastTouchX, lastTouchY)
+                }
             }
         }
         list.addView(
