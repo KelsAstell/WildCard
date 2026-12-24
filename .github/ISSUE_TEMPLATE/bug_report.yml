@@ -1,0 +1,56 @@
+name: 问题反馈
+description: 遇到 Bug、崩溃或异常行为时使用
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量补充完整信息，方便定位问题。
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 问题描述
+      description: 发生了什么？和预期有什么不同？
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开 ...
+        2. 点击 ...
+        3. 看到 ...
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 出现位置
+      multiple: true
+      options:
+        - 手机 App（扫描 / 名片 / 联系人）
+        - 手机 App（设置 / 主题 / 外观）
+        - WebUI（手机浏览器）
+        - WebUI（电脑浏览器）
+        - 构建 / 安装
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本
+      placeholder: 例如 v1.1
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 设备与系统
+      placeholder: 例如 小米 14 / Android 15
+  - type: textarea
+    id: extra
+    attributes:
+      label: 截图或日志
+      description: 可直接拖入截图，或粘贴相关日志
