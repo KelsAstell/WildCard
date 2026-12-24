@@ -465,6 +465,14 @@
     if (txt) txt.textContent = running ? ('已连接 · ' + (conn.port || '')) : '未连接';
   }
 
+  function updateBrand() {
+    const sub = $('#brandSub');
+    if (!sub) return;
+    const sys = (state.device && state.device.system) || {};
+    const version = String(sys.appVersion || '').trim();
+    sub.textContent = '斯宝名片' + (version ? ' · ' + version : '');
+  }
+
   function currentTheme() {
     return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
   }
@@ -499,7 +507,8 @@
     if (themeAnimating) return;
     const next = currentTheme() === 'dark' ? 'light' : 'dark';
     const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduced) {
+    // 不支持视图过渡的浏览器直接切换，避免出现纯色遮罩
+    if (reduced || typeof document.startViewTransition !== 'function') {
       applyTheme(next);
       return;
     }
@@ -513,34 +522,27 @@
       Math.hypot(origin.x, vh - origin.y),
       Math.hypot(vw - origin.x, vh - origin.y)
     );
-    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#3b6fe0';
-    const mask = document.createElement('div');
-    mask.className = 'theme-reveal-mask';
-    mask.style.background = accent;
     const startClip = 'circle(0px at ' + origin.x + 'px ' + origin.y + 'px)';
     const endClip = 'circle(' + Math.ceil(fullRadius) + 'px at ' + origin.x + 'px ' + origin.y + 'px)';
-    mask.style.clipPath = startClip;
-    mask.style.webkitClipPath = startClip;
-    document.body.appendChild(mask);
     themeAnimating = true;
-    void mask.offsetWidth;
-    let finished = false;
-    let fallbackTimer = null;
-    function finish() {
-      if (finished) return;
-      finished = true;
-      if (fallbackTimer) clearTimeout(fallbackTimer);
+    // 用视图过渡截取新旧界面快照，再从点击处圆形展开完整新主题界面
+    const transition = document.startViewTransition(function () {
       applyTheme(next);
-      mask.remove();
-      themeAnimating = false;
-    }
-    mask.addEventListener('transitionend', function (e) {
-      if (!e.propertyName || e.propertyName.indexOf('clip') >= 0) finish();
     });
-    fallbackTimer = setTimeout(finish, 360);
-    requestAnimationFrame(function () {
-      mask.style.clipPath = endClip;
-      mask.style.webkitClipPath = endClip;
+    transition.ready.then(function () {
+      document.documentElement.animate(
+        { clipPath: [startClip, endClip] },
+        {
+          duration: 360,
+          easing: 'cubic-bezier(.2, .8, .2, 1)',
+          pseudoElement: '::view-transition-new(root)'
+        }
+      );
+    }).catch(function () { /* 过渡被跳过时忽略 */ });
+    transition.finished.then(function () {
+      themeAnimating = false;
+    }, function () {
+      themeAnimating = false;
     });
   }
 
@@ -565,6 +567,7 @@
     renderDashboard();
     updateCounts();
     updateTopStatus();
+    updateBrand();
   }
 
   // ---------------------------------------------------------------------------
@@ -589,93 +592,83 @@
     const eventCount = Object.keys(eventSet).length;
     const milestoneCount = contacts.reduce(function (n, c) { return n + (c.milestoneCount || 0); }, 0);
 
-    const cardCap = Math.max(10, Math.ceil(Math.max(cards.length, 1) / 10) * 10);
-    const contactCap = Math.max(10, Math.ceil(Math.max(contacts.length, 1) / 10) * 10);
-    const cardPct = Math.min(100, cards.length / cardCap * 100);
-    const contactPct = Math.min(100, contacts.length / contactCap * 100);
-
     const level = typeof battery.level === 'number' && battery.level >= 0 ? battery.level : null;
     const charging = !!battery.charging;
     const storagePct = storage.total > 0 ? Math.round(storage.used / storage.total * 100) : 0;
     const ramPct = ram.total > 0 ? Math.round(ram.used / ram.total * 100) : 0;
 
     const recent = cards.slice().sort(function (a, b) { return b.createdAt - a.createdAt; }).slice(0, 4);
+    const latestAt = recent.length ? recent[0].createdAt : null;
     const recentHtml = recent.length
       ? recent.map(function (c) {
-          return '<div class="recent-row" data-dash-card="' + esc(c.id) + '">' +
-            '<div class="recent-thumb"><img data-src="' + esc(c.frontUrl) + '" alt=""></div>' +
-            '<div class="recent-info">' +
-              '<span class="recent-name">' + esc(c.name) + '</span>' +
-              '<span class="recent-meta">' + esc(c.event || '未填写展会') + ' · ' + fmtDateMono(c.createdAt) + '</span>' +
+          return '<button type="button" class="recent-tile" data-dash-card="' + esc(c.id) + '">' +
+            '<div class="tile-thumb">' +
+              '<img data-src="' + esc(c.frontUrl) + '" alt="">' +
+              '<span class="tile-badge">' + (c.backUrl ? '双面' : '单面') + '</span>' +
             '</div>' +
-            '<span class="chev">›</span>' +
-          '</div>';
+            '<div class="tile-name">' + esc(c.name || '未命名名片') + '</div>' +
+            '<div class="tile-meta">' + esc(c.event || '未填写展会') + ' · ' + fmtDateMono(c.createdAt) + '</div>' +
+          '</button>';
         }).join('')
       : '<div class="recent-empty">还没有收录名片，去扫描第一张吧</div>';
 
     box.innerHTML =
-      '<article class="bento-card bento-2x2 glass">' +
-        '<div class="bento-head"><span class="bento-label">核心档案</span><span class="led online"></span></div>' +
-        '<div class="bento-title">斯宝名片</div>' +
-        '<div class="bento-sub">把每一次扩列都安全收进本地</div>' +
-        '<div class="hud-block" style="margin-top:16px">' +
-          '<div class="hud-row"><span class="hud-name">名片总数</span><span class="hud-value mana"><span id="hudCards">0</span> / ' + cardCap + '</span></div>' +
-          '<div class="stat-bar mana"><div class="fill" id="hudCardsBar"></div></div>' +
-        '</div>' +
-        '<div class="hud-block">' +
-          '<div class="hud-row"><span class="hud-name">联系人总数</span><span class="hud-value hp"><span id="hudContacts">0</span> / ' + contactCap + '</span></div>' +
-          '<div class="stat-bar hp"><div class="fill" id="hudContactsBar"></div></div>' +
-        '</div>' +
-        '<div class="hero-grid-stats">' +
+      '<article class="dash-card hero-card bento-2x2">' +
+        '<div class="hero-label">已收录名片</div>' +
+        '<div class="hero-count"><span id="hudCards">0</span><span class="hero-unit">张</span></div>' +
+        '<div class="hero-stats">' +
           '<div class="hero-stat"><span class="k">联系信息</span><span class="v">' + totalLinks + '</span></div>' +
           '<div class="hero-stat"><span class="k">展会</span><span class="v">' + eventCount + '</span></div>' +
+          '<div class="hero-stat"><span class="k">联系人</span><span class="v">' + contacts.length + '</span></div>' +
           '<div class="hero-stat"><span class="k">纪念节点</span><span class="v">' + milestoneCount + '</span></div>' +
-          '<div class="hero-stat"><span class="k">名片</span><span class="v">' + cards.length + '</span></div>' +
         '</div>' +
+        '<div class="hero-foot">' + (latestAt ? '最近收录 · ' + fmtDateTime(latestAt) : '还没有收录名片') + '</div>' +
       '</article>' +
 
-      '<article class="bento-card glass">' +
-        '<div class="bento-head"><span class="bento-label">手机电量</span><span class="led ' + (level == null ? 'off' : level <= 20 ? 'warn' : 'online') + '"></span></div>' +
-        '<div class="bento-sub">' + (charging ? '正在充电' : '电池供电') + '</div>' +
+      '<article class="dash-card">' +
+        '<div class="card-head"><span class="card-title">手机电量</span><span class="led ' + (level == null ? 'off' : level <= 20 ? 'warn' : 'online') + '"></span></div>' +
         '<div class="big-readout"><span class="num">' + (level == null ? '--' : level) + '</span><span class="unit">%</span></div>' +
-        '<div class="meter-line"><div class="stat-bar green bar-thin"><div class="fill" id="batteryBar"></div></div><span class="pct">' + (charging ? '充电中' : '电池供电') + '</span></div>' +
+        '<div class="card-sub">' + (charging ? '正在充电' : '电池供电') + '</div>' +
+        '<div class="meter-line bottom"><div class="meter"><div class="fill green" id="batteryBar"></div></div></div>' +
       '</article>' +
 
-      '<article class="bento-card glass">' +
-        '<div class="bento-head"><span class="bento-label">连接状态</span><span class="led ' + (conn.running ? 'online' : 'off') + '"></span></div>' +
-        '<div class="bento-sub">' + (conn.running ? 'WebUI 服务运行中' : 'WebUI 服务未启动') + '</div>' +
+      '<article class="dash-card">' +
+        '<div class="card-head"><span class="card-title">连接状态</span><span class="led ' + (conn.running ? 'online' : 'off') + '"></span></div>' +
+        '<div class="card-sub">' + (conn.running ? 'WebUI 服务运行中' : 'WebUI 服务未启动') + '</div>' +
         '<div class="conn-url ' + (conn.url ? '' : 'empty') + '">' + esc(conn.url || '未启动 WebUI 服务') + '</div>' +
-        '<div class="kv-list" style="margin-top:auto">' +
-          '<div class="kv-row"><span class="k">监听地址</span><span class="v mono">' + esc(conn.bindHost || '—') + ':' + (conn.port || '—') + '</span></div>' +
-          '<div class="kv-row"><span class="k">监听范围</span><span class="v mono">' + (conn.bindAll ? '所有网卡' : '仅局域网') + '</span></div>' +
+        '<div class="info-list bottom">' +
+          '<div class="info-row"><span class="k">监听地址</span><span class="v mono">' + esc(conn.bindHost || '—') + ':' + (conn.port || '—') + '</span></div>' +
+          '<div class="info-row"><span class="k">监听范围</span><span class="v">' + (conn.bindAll ? '所有网卡' : '仅局域网') + '</span></div>' +
         '</div>' +
       '</article>' +
 
-      '<article class="bento-card bento-2x1 glass">' +
-        '<div class="bento-head"><span class="bento-label">手机存储</span><span class="bento-label dim">容量</span></div>' +
-        '<div class="kv-row"><span class="k">已用 / 总量</span><span class="v mono">' + fmtBytes(storage.used) + ' / ' + fmtBytes(storage.total) + '</span></div>' +
-        '<div class="meter-line"><div class="stat-bar plain"><div class="fill" id="storageBar"></div></div><span class="pct">' + (storage.total > 0 ? storagePct + '%' : '—') + '</span></div>' +
-        '<div class="kv-row" style="margin-top:auto"><span class="k">可用空间</span><span class="v mono">' + fmtBytes(storage.free) + '</span></div>' +
-      '</article>' +
-
-      '<article class="bento-card bento-2x2 glass">' +
-        '<div class="bento-head">' +
-          '<span class="bento-label">最近名片</span>' +
-          '<button type="button" class="ghost small" id="dashGoCards" style="margin-left:auto">全部名片 ›</button>' +
+      '<article class="dash-card bento-2x1">' +
+        '<div class="card-head"><span class="card-title">手机存储</span><span class="card-note">' + (storage.total > 0 ? storagePct + '%' : '—') + '</span></div>' +
+        '<div class="meter-line"><div class="meter"><div class="fill" id="storageBar"></div></div></div>' +
+        '<div class="info-list spaced">' +
+          '<div class="info-row"><span class="k">已用 / 总量</span><span class="v mono">' + fmtBytes(storage.used) + ' / ' + fmtBytes(storage.total) + '</span></div>' +
+          '<div class="info-row"><span class="k">可用空间</span><span class="v mono">' + fmtBytes(storage.free) + '</span></div>' +
+          '<div class="info-row"><span class="k">运行内存</span><span class="v mono">' + fmtBytes(ram.used) + ' / ' + fmtBytes(ram.total) + (ram.total > 0 ? ' · ' + ramPct + '%' : '') + '</span></div>' +
         '</div>' +
-        '<div class="bento-sub" style="margin-bottom:8px">最近收录的名片预览</div>' +
-        '<div class="recent-list">' + recentHtml + '</div>' +
       '</article>' +
 
-      '<article class="bento-card bento-2x2 glass">' +
-        '<div class="bento-head"><span class="bento-label">设备信息</span><span class="bento-label dim">系统</span></div>' +
-        '<div class="kv-list" style="margin-top:0;gap:9px">' +
-          '<div class="kv-row"><span class="k">设备型号</span><span class="v">' + esc((sys.manufacturer || '') + ' ' + (sys.model || '—')) + '</span></div>' +
-          '<div class="kv-row"><span class="k">Android 版本</span><span class="v mono">' + esc(sys.android || '—') + ' (API ' + esc(sys.sdk || '—') + ')</span></div>' +
-          '<div class="kv-row"><span class="k">运行时间</span><span class="v mono">' + fmtUptime(sys.uptimeMs) + '</span></div>' +
-          '<div class="kv-row"><span class="k">应用 / 端口</span><span class="v mono">v' + esc(sys.appVersion || '1.0') + ' · ' + esc(conn.port || '—') + '</span></div>' +
-          '<div class="kv-row"><span class="k">内存</span><span class="v mono">' + fmtBytes(ram.used) + ' / ' + fmtBytes(ram.total) + '</span></div>' +
-          '<div class="stat-bar green bar-thin"><div class="fill" id="ramBar"></div></div>' +
+      '<article class="dash-card bento-2x1">' +
+        '<div class="card-head">' +
+          '<span class="card-title">最近名片</span>' +
+          '<button type="button" class="link-btn" id="dashGoCards">全部名片 ›</button>' +
+        '</div>' +
+        '<div class="recent-grid">' + recentHtml + '</div>' +
+      '</article>' +
+
+      '<article class="dash-card bento-2x1">' +
+        '<div class="card-head"><span class="card-title">设备信息</span><span class="card-note">系统</span></div>' +
+        '<div class="info-list">' +
+          '<div class="info-row"><span class="k">设备型号</span><span class="v">' + esc((sys.manufacturer || '') + ' ' + (sys.model || '—')) + '</span></div>' +
+          '<div class="info-row"><span class="k">Android 版本</span><span class="v mono">' + esc(sys.android || '—') + ' (API ' + esc(sys.sdk || '—') + ')</span></div>' +
+          '<div class="info-row"><span class="k">设备代号</span><span class="v mono">' + esc(sys.device || '—') + '</span></div>' +
+          '<div class="info-row"><span class="k">运行时间</span><span class="v mono">' + fmtUptime(sys.uptimeMs) + '</span></div>' +
+          '<div class="info-row"><span class="k">应用版本</span><span class="v mono">v' + esc(sys.appVersion || '1.0') + '</span></div>' +
+          '<div class="info-row"><span class="k">WebUI 端口</span><span class="v mono">' + esc(conn.port || '—') + '</span></div>' +
         '</div>' +
       '</article>';
 
@@ -683,13 +676,9 @@
 
     if (window.MiniMotion) {
       MiniMotion.countUp($('#hudCards'), cards.length);
-      MiniMotion.countUp($('#hudContacts'), contacts.length);
-      MiniMotion.bar($('#hudCardsBar'), cardPct);
-      MiniMotion.bar($('#hudContactsBar'), contactPct);
       MiniMotion.bar($('#batteryBar'), level == null ? 0 : level);
       MiniMotion.bar($('#storageBar'), storagePct);
-      MiniMotion.bar($('#ramBar'), ramPct);
-      MiniMotion.stagger($$('.bento-card', box), 55);
+      MiniMotion.stagger($$('.dash-card', box), 55);
     }
 
     const goCards = $('#dashGoCards');
@@ -1174,14 +1163,12 @@
       return;
     }
     box.innerHTML = state.cards.map(function (c) {
-      const badgeText = (c.event || '未填写展会').trim().slice(0, 12);
       return '<div class="card-item" data-id="' + esc(c.id) + '">' +
-        '<span class="slant-badge amber"><span>' + esc(badgeText) + '</span></span>' +
         cardThumbHtml(c) +
         '<div class="card-meta">' +
-          '<div class="item-title"><span class="led online"></span><span class="name">' + esc(c.name) + '</span></div>' +
-          '<div class="muted small">' + esc(contactName(c.contactId) || '未关联联系人') + '</div>' +
-          '<div class="recent-meta">' + fmtDateMono(c.createdAt) + ' · ' + (c.links || []).length + ' 条联系信息</div>' +
+          '<div class="card-name">' + esc(c.name || '未命名名片') + '</div>' +
+          '<div class="card-meta-line">' + esc(c.event || '未填写展会') + ' · ' + fmtDateMono(c.createdAt) + '</div>' +
+          '<div class="card-meta-line">' + esc(contactName(c.contactId) || '未关联联系人') + ' · ' + (c.links || []).length + ' 条联系信息</div>' +
         '</div>' +
       '</div>';
     }).join('');

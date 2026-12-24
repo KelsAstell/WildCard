@@ -1,6 +1,11 @@
 package wolf.astell.namecard
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Path
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.os.Handler
@@ -9,10 +14,13 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.TextureView
 import android.view.View
+import android.view.ViewTreeObserver
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import java.util.Locale
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -40,6 +48,9 @@ class SettingsScreen(
     private var current = initial
     private lateinit var drawer: SideDrawer
 
+    private var contentRoot: View? = null
+    private var themeRevealAnimator: ValueAnimator? = null
+    private var themeRevealBackdrop: View? = null
     private var scrollView: ScrollView? = null
     private var previewController: CameraController? = null
     private var previewTexture: TextureView? = null
@@ -118,9 +129,9 @@ class SettingsScreen(
         rebuild()
     }
 
-    /** 宿主完成主题切换后按新色板重建当前设置页（保留滚动位置） */
-    fun onThemeApplied() {
-        rebuild()
+    /** 宿主完成主题切换后按新色板重建当前设置页（保留滚动位置），给定原点时从该处展开新界面 */
+    fun onThemeApplied(originX: Float? = null, originY: Float = 0f) {
+        rebuild(originX, originY)
     }
 
     /** 宿主进入后台/锁屏：释放预览相机 */
@@ -139,6 +150,7 @@ class SettingsScreen(
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        cancelThemeReveal()
         previewRunning = false
         releasePreview()
         mainHandler.removeCallbacksAndMessages(null)
@@ -240,12 +252,13 @@ class SettingsScreen(
         return out
     }
 
-    private fun rebuild() {
+    private fun rebuild(revealX: Float? = null, revealY: Float = 0f) {
         val prevScrollY = scrollView?.scrollY ?: 0
+        cancelThemeReveal()
+        val prevRoot = contentRoot
         releasePreview()
         // 主题色可能在页内切换，重建时同步刷新涂鸦背景
         background = DoodleBackgroundDrawable(hostContext)
-        removeAllViews()
         scrollView = null
         previewTexture = null
         previewStatus = null
@@ -412,13 +425,81 @@ class SettingsScreen(
             scroll,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
         )
-        addView(root, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        // 每个页面根节点自带一份涂鸦背景，主题切换时旧页面可作为展开动画的完整底层
+        val frame = CircleRevealFrame(hostContext).apply {
+            background = DoodleBackgroundDrawable(hostContext)
+        }
+        frame.addView(root, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        addView(frame, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        contentRoot = frame
         drawer.attach()
         scrollView = scroll
-        scroll.post {
-            if (scrollView === scroll && prevScrollY > 0) scroll.scrollTo(0, prevScrollY)
+        if (prevScrollY > 0) {
+            // 在首帧绘制前恢复滚动位置，避免重建后先从顶部闪一下再跳回
+            scroll.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    scroll.viewTreeObserver.removeOnPreDrawListener(this)
+                    if (scrollView === scroll) scroll.scrollTo(0, prevScrollY)
+                    return true
+                }
+            })
         }
         if (previewRunning) startPreviewController()
+        if (prevRoot != null && prevRoot !== frame) {
+            if (revealX != null) {
+                startThemeReveal(prevRoot, frame, revealX, revealY)
+            } else if (prevRoot.parent === this) {
+                removeView(prevRoot)
+            }
+        }
+    }
+
+    /** 从点击位置圆形展开新主题界面，旧界面作为底层保留到展开完成 */
+    private fun startThemeReveal(backdrop: View, frame: CircleRevealFrame, originX: Float, originY: Float) {
+        val loc = IntArray(2)
+        getLocationInWindow(loc)
+        val metrics = hostContext.resources.displayMetrics
+        val w = (if (width > 0) width else metrics.widthPixels).toFloat()
+        val h = (if (height > 0) height else metrics.heightPixels).toFloat()
+        val cx = (originX - loc[0]).coerceIn(0f, w)
+        val cy = (originY - loc[1]).coerceIn(0f, h)
+        frame.revealCenterX = cx
+        frame.revealCenterY = cy
+        frame.revealRadius = 0f
+        frame.clipToCircle = true
+        val maxRadius = maxOf(
+            hypot(cx.toDouble(), cy.toDouble()),
+            hypot((w - cx).toDouble(), cy.toDouble()),
+            hypot(cx.toDouble(), (h - cy).toDouble()),
+            hypot((w - cx).toDouble(), (h - cy).toDouble()),
+        ).toFloat()
+        val anim = ValueAnimator.ofFloat(0f, maxRadius)
+        anim.duration = 360L
+        anim.interpolator = DecelerateInterpolator()
+        anim.addUpdateListener { frame.revealRadius = it.animatedValue as Float }
+        anim.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                if (themeRevealAnimator !== animation) return
+                themeRevealAnimator = null
+                frame.clipToCircle = false
+                val old = themeRevealBackdrop
+                themeRevealBackdrop = null
+                if (old != null && old.parent === this@SettingsScreen) removeView(old)
+            }
+        })
+        themeRevealAnimator = anim
+        themeRevealBackdrop = backdrop
+        anim.start()
+    }
+
+    private fun cancelThemeReveal() {
+        val anim = themeRevealAnimator
+        val backdrop = themeRevealBackdrop
+        themeRevealAnimator = null
+        themeRevealBackdrop = null
+        anim?.cancel()
+        (contentRoot as? CircleRevealFrame)?.clipToCircle = false
+        if (backdrop != null && backdrop.parent === this) removeView(backdrop)
     }
 
     private fun buildPreviewCard(): View {
@@ -597,5 +678,40 @@ class SettingsScreen(
         row.addView(toggle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         card.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         return card
+    }
+}
+
+/** 圆形展开容器：按半径裁剪自身与内容，用于主题切换时从点击处展开完整新界面 */
+private class CircleRevealFrame(context: Context) : FrameLayout(context) {
+    var revealCenterX = 0f
+    var revealCenterY = 0f
+    var revealRadius = 0f
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+    var clipToCircle = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+    private val clipPath = Path()
+
+    override fun draw(canvas: Canvas) {
+        if (!clipToCircle) {
+            super.draw(canvas)
+            return
+        }
+        if (revealRadius <= 0f) return
+        val save = canvas.save()
+        clipPath.reset()
+        clipPath.addCircle(revealCenterX, revealCenterY, revealRadius, Path.Direction.CW)
+        canvas.clipPath(clipPath)
+        super.draw(canvas)
+        canvas.restoreToCount(save)
     }
 }

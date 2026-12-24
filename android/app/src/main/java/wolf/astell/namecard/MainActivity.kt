@@ -117,8 +117,6 @@ class MainActivity : Activity() {
     private var revealMask: CircularRevealMask? = null
     private var revealAnimator: ValueAnimator? = null
     private var revealRetracting = false
-    private var themeMask: CircularRevealMask? = null
-    private var themeMaskAnimator: ValueAnimator? = null
     private val revealTimeout = Runnable { retractRevealMask() }
     private val revealReadyRetract = Runnable { retractRevealMask() }
     /** 扫描确认页选择“归为同一联系人”后，保存新名片时使用的联系人 ID */
@@ -156,9 +154,7 @@ class MainActivity : Activity() {
 
         root = FrameLayout(this).apply { setBackgroundColor(Ui.BG) }
         setContentView(root)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.setDecorFitsSystemWindows(false)
-        }
+        applyEdgeToEdge()
         applyImmersive()
 
         toastView = TextView(this).apply {
@@ -314,6 +310,16 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 关闭系统栏占位，让内容延伸到全屏；Android 15 起接口已废弃，旧系统仍需调用 */
+    @Suppress("DEPRECATION")
+    private fun applyEdgeToEdge() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+        }
+    }
+
+    /** 沉浸式全屏与状态栏/导航栏图标明暗；旧系统需使用已废弃的 systemUiVisibility 标志 */
+    @Suppress("DEPRECATION")
     private fun applyImmersive() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val controller = window.decorView.windowInsetsController
@@ -324,7 +330,6 @@ class MainActivity : Activity() {
                 controller.setSystemBarsAppearance(if (Ui.isNight) 0 else lightMask, lightMask)
             }
         } else {
-            @Suppress("DEPRECATION")
             var flags = (
                 View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                     or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
@@ -336,7 +341,6 @@ class MainActivity : Activity() {
             if (!Ui.isNight) {
                 flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
             }
-            @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = flags
         }
     }
@@ -502,15 +506,9 @@ class MainActivity : Activity() {
             }
 
             override fun onSettingsThemeChange(newSettings: AppSettings, originX: Float, originY: Float) {
-                if (Ui.wouldThemeChange(resources.configuration, newSettings.theme)) {
-                    expandThemeMask(originX, originY) {
-                        applySettingsChange(newSettings)
-                        settingsScreen?.onThemeApplied()
-                    }
-                } else {
-                    applySettingsChange(newSettings)
-                    settingsScreen?.onThemeApplied()
-                }
+                val animateReveal = Ui.wouldThemeChange(resources.configuration, newSettings.theme)
+                applySettingsChange(newSettings)
+                settingsScreen?.onThemeApplied(if (animateReveal) originX else null, originY)
             }
 
             override fun onSettingsRequestCamera(onReady: () -> Unit) {
@@ -1182,56 +1180,6 @@ class MainActivity : Activity() {
         })
         revealAnimator = anim
         anim.start()
-    }
-
-    /** 主题切换：从点击位置展开圆形遮罩，盖住界面后切换主题并直接露出新界面（不收回） */
-    private fun expandThemeMask(originX: Float, originY: Float, onCovered: () -> Unit) {
-        cancelThemeMask()
-        hideToast()
-        val vw = (if (root.width > 0) root.width else resources.displayMetrics.widthPixels).toFloat()
-        val vh = (if (root.height > 0) root.height else resources.displayMetrics.heightPixels).toFloat()
-        val mask = CircularRevealMask(this, Ui.ACCENT).apply {
-            this.originX = originX
-            this.originY = originY
-            radius = 0f
-            isClickable = true
-        }
-        root.addView(
-            mask,
-            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
-        )
-        root.removeView(toastView)
-        root.addView(toastView)
-        themeMask = mask
-        val fullRadius = maxOf(
-            kotlin.math.hypot(originX.toDouble(), originY.toDouble()),
-            kotlin.math.hypot((vw - originX).toDouble(), originY.toDouble()),
-            kotlin.math.hypot(originX.toDouble(), (vh - originY).toDouble()),
-            kotlin.math.hypot((vw - originX).toDouble(), (vh - originY).toDouble()),
-        ).toFloat()
-        val anim = ValueAnimator.ofFloat(0f, fullRadius)
-        anim.duration = 240L
-        anim.interpolator = DecelerateInterpolator()
-        anim.addUpdateListener { mask.radius = it.animatedValue as Float }
-        anim.addListener(object : AnimatorListenerAdapter() {
-            override fun onAnimationEnd(animation: Animator) {
-                if (themeMask !== mask) return
-                themeMask = null
-                themeMaskAnimator = null
-                onCovered()
-                root.removeView(mask)
-            }
-        })
-        themeMaskAnimator = anim
-        anim.start()
-    }
-
-    private fun cancelThemeMask() {
-        val mask = themeMask
-        themeMask = null
-        themeMaskAnimator?.cancel()
-        themeMaskAnimator = null
-        if (mask != null) root.removeView(mask)
     }
 
     /** 相机就绪后圆形遮罩收回，露出取景画面 */
@@ -2403,9 +2351,10 @@ class MainActivity : Activity() {
     // 返回键
     // -----------------------------------------------------------------------
 
+    /** 未启用预测性返回回调，系统返回仍走 onBackPressed（仅旧系统提供该入口） */
+    @Suppress("DEPRECATION")
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (themeMask != null) return
         when {
             nicknameOverlay != null -> dismissNicknameDialog()
             editOverlay != null -> {
@@ -2452,7 +2401,6 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         super.onDestroy()
         cancelRevealMask()
-        cancelThemeMask()
         scannerScreen?.stopCamera()
         webUiServer.stop()
         worker.shutdownNow()

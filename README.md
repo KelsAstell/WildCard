@@ -219,6 +219,12 @@ adb shell screencap -p /sdcard/shot.png
 adb pull /sdcard/shot.png docs/screenshots/shot.png
 ```
 
+## 许可证
+
+本项目采用 [MIT License](LICENSE) 开源。你可以自由地使用、修改和分发本项目的代码（包括商业用途），只需在副本或实质性部分中保留原始版权声明与 MIT 许可证副本。
+
+项目使用的 OpenCV（Apache-2.0）、ZXing（Apache-2.0）等第三方组件遵循各自的开源许可证。
+
 ## Star History
 
 <a href="https://www.star-history.com/?repos=KelsAstell%2FWildCard&amp;type=date&amp;legend=top-left">
