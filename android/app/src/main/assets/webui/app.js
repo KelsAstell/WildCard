@@ -462,7 +462,7 @@
     const led = $('#topConnLed');
     const txt = $('#topConnText');
     if (led) led.className = 'led ' + (running ? 'online' : 'off');
-    if (txt) txt.textContent = running ? ('已连接 · ' + (conn.port || '')) : '未连接';
+    if (txt) txt.textContent = running ? '已连接': '未连接';
   }
 
   function updateBrand() {
@@ -470,7 +470,7 @@
     if (!sub) return;
     const sys = (state.device && state.device.system) || {};
     const version = String(sys.appVersion || '').trim();
-    sub.textContent = '斯宝名片' + (version ? ' · ' + version : '');
+    sub.textContent = '斯宝名片' + (version ? ' · v' + version : '');
   }
 
   function currentTheme() {
@@ -884,9 +884,6 @@
     if (node.type === 'card' && card) {
       detail += '<div class="tl-actions"><button type="button" class="ghost small" data-tl-card="' + esc(card.id) + '">在名片页打开 ›</button></div>';
     }
-    if (ms) {
-      detail += '<div class="tl-actions"><span class="tag">可在下方管理区编辑或删除该纪念节点</span></div>';
-    }
 
     return '<div class="tl-node ' + side + '" data-type="' + esc(node.type) + '">' +
       '<div class="tl-card">' +
@@ -999,16 +996,16 @@
 
       '<section class="detail-section">' +
         '<details class="mgmt-details">' +
-          '<summary>管理纪念日 / 纪念图片 · 添加时间线节点</summary>' +
+          '<summary>添加时间节点</summary>' +
           '<div id="milestoneList">' + msHtml + '</div>' +
           '<div class="sub-card">' +
-            '<h4>添加时间线节点</h4>' +
+            '<h4>添加时间节点</h4>' +
             '<form id="milestoneForm" class="form-grid">' +
               '<label>名称<input id="msTitle" placeholder="例如：相识纪念日"></label>' +
               '<label>类型<select id="msKind"><option value="anniversary">自定义纪念日</option><option value="photo">纪念图片</option></select></label>' +
               '<label>日期<input id="msDate" type="date" required value="' + msToDateInput(Date.now()) + '"></label>' +
               '<label>详情故事（可选）<textarea id="msStory" rows="3" placeholder="写下这一天想记住的事"></textarea></label>' +
-              '<label id="msImageWrap" class="hidden">纪念图片（仅上传图片）<input id="msImage" type="file" accept="image/*"></label>' +
+              '<label id="msImageWrap" class="hidden">纪念图片<input id="msImage" type="file" accept="image/*"></label>' +
               '<div class="row-actions"><button type="submit" class="primary">添加到时间线</button></div>' +
             '</form>' +
           '</div>' +
@@ -1143,6 +1140,11 @@
   // ---------------------------------------------------------------------------
   // 名片列表
   // ---------------------------------------------------------------------------
+
+  const QR_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<rect x="3" y="3" width="5" height="5" rx="1"/><rect x="16" y="3" width="5" height="5" rx="1"/><rect x="3" y="16" width="5" height="5" rx="1"/>' +
+    '<path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/>' +
+    '<path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/></svg>';
 
   /** 名片缩略图：有背面时交叠显示正反面，悬停哪张哪张置顶（样式见 .has-stack） */
   function cardThumbHtml(c, cls) {
@@ -2128,20 +2130,18 @@
           '<div class="links-head"><span>联系方式（可选）</span><button type="button" id="addLinkBtn" class="ghost small">＋ 添加联系方式</button></div>' +
           '<div id="linkRows"></div>' +
         '</div>' +
-        '<div class="upload-row">' +
-          '<label>正面图片' + (isEdit ? '（不选择则保留原图）' : '（必填）') + ' <span class="muted small">仅支持上传图片</span>' +
-            '<input id="cardFront" type="file" accept="image/*"></label>' +
-          '<label>背面图片（可选） <span class="muted small">仅支持上传图片</span>' +
-            '<input id="cardBack" type="file" accept="image/*"></label>' +
-        '</div>' +
+        '<input id="cardFront" type="file" accept="image/*" hidden>' +
+        '<input id="cardBack" type="file" accept="image/*" hidden>' +
         '<div class="preview-row">' +
           '<div class="preview' + (card && card.frontUrl ? ' has-image' : '') + '" data-preview-side="front">' +
             '<img id="frontPreview" class="' + (card && card.frontUrl ? '' : 'hidden') + '" data-src="' + (card && card.frontUrl ? esc(card.frontUrl) : '') + '" alt="">' +
-            '<button type="button" class="preview-qr-btn ghost small' + (card && card.frontUrl ? '' : ' hidden') + '">⌖ 二维码</button>' +
+            '<span class="preview-hint">点击或拖拽上传正面图片</span>' +
+            '<button type="button" class="preview-qr-btn ghost small' + (card && card.frontUrl ? '' : ' hidden') + '" aria-label="识别二维码" title="识别二维码">' + QR_ICON_SVG + '</button>' +
           '</div>' +
           '<div class="preview' + (card && card.backUrl ? ' has-image' : '') + '" data-preview-side="back">' +
             '<img id="backPreview" class="' + (card && card.backUrl ? '' : 'hidden') + '" data-src="' + (card && card.backUrl ? esc(card.backUrl) : '') + '" alt="">' +
-            '<button type="button" class="preview-qr-btn ghost small' + (card && card.backUrl ? '' : ' hidden') + '">⌖ 二维码</button>' +
+            '<span class="preview-hint">点击或拖拽上传背面图片（可选）</span>' +
+            '<button type="button" class="preview-qr-btn ghost small' + (card && card.backUrl ? '' : ' hidden') + '" aria-label="识别二维码" title="识别二维码">' + QR_ICON_SVG + '</button>' +
           '</div>' +
         '</div>' +
         '<div class="row-actions">' +
@@ -2191,50 +2191,80 @@
       }
       renderFormLinkRows();
     });
-    $$('.preview', $('#modalBody')).forEach(function (pv) {
-      pv.addEventListener('click', function () {
-        const side = pv.dataset.previewSide;
-        if (formCtx.images[side]) openCardQrEditor(formCtx);
-      });
-    });
+    function applyCardImage(file, previewId, side) {
+      if (!file) return;
+      try {
+        requireImageFile(file);
+      } catch (e) {
+        toast(e.message, true);
+        return;
+      }
+      const imgEl = $(previewId);
+      // 替换图片时清掉旧图上的二维码识别结果
+      for (let i = formCtx.links.length - 1; i >= 0; i--) {
+        if (formCtx.links[i].image === side) formCtx.links.splice(i, 1);
+      }
+      const oldImg = formCtx.images[side];
+      if (oldImg) {
+        oldImg.removed = true;
+        revokeOwnedImageUrl(oldImg);
+      }
+      const imgState = makeFileImage(file, side);
+      imgState.linksRef = formCtx.links;
+      formCtx.images[side] = imgState;
+      const pv = imgEl.closest('.preview');
+      if (pv) {
+        pv.classList.add('has-image');
+        pv.classList.remove('drag-over');
+      }
+      const qrBtn = pv ? pv.querySelector('.preview-qr-btn') : null;
+      if (qrBtn) qrBtn.classList.remove('hidden');
+      imgEl.src = imgState.url;
+      imgEl.classList.remove('hidden');
+      imgEl.classList.add('loaded');
+      renderFormLinkRows();
+      queueAutoDetect(imgState);
+    }
 
     function bindPreview(inputId, previewId, side) {
-      $(inputId).addEventListener('change', function () {
-        const imgEl = $(previewId);
-        const file = $(inputId).files[0];
-        if (!file) return;
-        try {
-          requireImageFile(file);
-        } catch (e) {
-          toast(e.message, true);
-          $(inputId).value = '';
-          return;
-        }
-        // 替换图片时清掉旧图上的二维码识别结果
-        for (let i = formCtx.links.length - 1; i >= 0; i--) {
-          if (formCtx.links[i].image === side) formCtx.links.splice(i, 1);
-        }
-        const oldImg = formCtx.images[side];
-        if (oldImg) {
-          oldImg.removed = true;
-          revokeOwnedImageUrl(oldImg);
-        }
-        const imgState = makeFileImage(file, side);
-        imgState.linksRef = formCtx.links;
-        formCtx.images[side] = imgState;
-        const pv = imgEl.closest('.preview');
-        if (pv) pv.classList.add('has-image');
-        const qrBtn = pv ? pv.querySelector('.preview-qr-btn') : null;
-        if (qrBtn) qrBtn.classList.remove('hidden');
-        imgEl.src = imgState.url;
-        imgEl.classList.remove('hidden');
-        imgEl.classList.add('loaded');
-        renderFormLinkRows();
-        queueAutoDetect(imgState);
+      const input = $(inputId);
+      input.addEventListener('change', function () {
+        applyCardImage(input.files[0], previewId, side);
+        input.value = '';
       });
     }
     bindPreview('#cardFront', '#frontPreview', 'front');
     bindPreview('#cardBack', '#backPreview', 'back');
+
+    $$('.preview', $('#modalBody')).forEach(function (pv) {
+      const side = pv.dataset.previewSide;
+      const input = $(side === 'front' ? '#cardFront' : '#cardBack');
+      const previewId = side === 'front' ? '#frontPreview' : '#backPreview';
+      pv.addEventListener('click', function (ev) {
+        if (ev.target.closest && ev.target.closest('.preview-qr-btn')) return;
+        if (input) input.click();
+      });
+      const qrBtn = pv.querySelector('.preview-qr-btn');
+      if (qrBtn) qrBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        if (formCtx.images[side]) openCardQrEditor(formCtx);
+      });
+      pv.addEventListener('dragover', function (ev) {
+        ev.preventDefault();
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+        pv.classList.add('drag-over');
+      });
+      pv.addEventListener('dragleave', function (ev) {
+        if (ev.relatedTarget && pv.contains(ev.relatedTarget)) return;
+        pv.classList.remove('drag-over');
+      });
+      pv.addEventListener('drop', function (ev) {
+        ev.preventDefault();
+        pv.classList.remove('drag-over');
+        const files = ev.dataTransfer && ev.dataTransfer.files;
+        if (files && files.length) applyCardImage(files[0], previewId, side);
+      });
+    });
 
     $('#cardForm').addEventListener('submit', async function (ev) {
       ev.preventDefault();

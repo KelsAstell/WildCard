@@ -24,7 +24,7 @@
 
 <p align="center">
   <a href="https://github.com/KelsAstell/WildCard/releases/latest"><img src="https://img.shields.io/github/v/release/KelsAstell/WildCard?style=flat-square&amp;logo=github&amp;label=release" alt="Latest release" /></a>
-  <a href="https://github.com/KelsAstell/WildCard/releases/latest/download/WildCard-v1.1-release.apk"><img src="https://img.shields.io/badge/Download-APK-2F6FEB?style=flat-square&amp;logo=android&amp;logoColor=white" alt="Download APK" /></a>
+  <a href="https://github.com/KelsAstell/WildCard/releases/latest/download/WildCard-v1.3-release.apk"><img src="https://img.shields.io/badge/Download-APK-2F6FEB?style=flat-square&amp;logo=android&amp;logoColor=white" alt="Download APK" /></a>
 </p>
 
 ## 为什么艾斯要做这个？
@@ -109,7 +109,7 @@
 
 不想自己编译，可以直接下载最新 Release APK：
 
-[WildCard-v1.1-release.apk](https://github.com/KelsAstell/WildCard/releases/latest/download/WildCard-v1.1-release.apk) · [查看全部 Releases](https://github.com/KelsAstell/WildCard/releases)
+[WildCard-v1.3-release.apk](https://github.com/KelsAstell/WildCard/releases/latest/download/WildCard-v1.3-release.apk) · [查看全部 Releases](https://github.com/KelsAstell/WildCard/releases)
 
 ### 环境要求
 
